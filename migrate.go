@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nats-io/nkeys"
+	"github.com/openbao/openbao/sdk/v2/helper/consts"
 	"github.com/openbao/openbao/sdk/v2/helper/locksutil"
 	"github.com/openbao/openbao/sdk/v2/logical"
 
@@ -24,7 +25,17 @@ type storedVersion struct {
 }
 
 func (b *NatsBackend) initialize(ctx context.Context, req *logical.InitializationRequest) error {
-	if err := migrateStorage(ctx, req.Storage, b); err != nil {
+	// storage is read-only on standbys and replicated mounts; the active node migrates it
+	replication := b.System().ReplicationState()
+	if replication.HasState(consts.ReplicationDRSecondary|consts.ReplicationPerformanceStandby) ||
+		(!b.System().LocalMount() && replication.HasState(consts.ReplicationPerformanceSecondary)) {
+		return nil
+	}
+
+	err := logical.WithTransaction(ctx, req.Storage, func(s logical.Storage) error {
+		return migrateStorage(ctx, s, b)
+	})
+	if err != nil {
 		b.Logger().Error("storage migration failed", "error", err)
 		return err
 	}

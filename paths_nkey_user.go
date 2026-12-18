@@ -109,13 +109,13 @@ func deleteUserNkey(ctx context.Context, storage logical.Storage, params NkeyPar
 	return deleteNkey(ctx, storage, path)
 }
 
-func addUserNkey(ctx context.Context, storage logical.Storage, operator string, account string, user string, algorithm string, imported *NKeyStorage) (bool, error) {
+func addUserNkey(ctx context.Context, storage logical.Storage, operator string, account string, user string, algorithm string) (bool, error) {
 	log.Info().
 		Str("operator", operator).Str("account", account).Str("user", user).
 		Msg("create user nkey")
 
 	path := getUserNkeyPath(operator, account, user)
-	return addNkey(ctx, storage, path, nkeys.PrefixByteUser, algorithm, imported)
+	return addNkey(ctx, storage, path, nkeys.PrefixByteUser, algorithm)
 }
 
 func listUserNkeys(ctx context.Context, storage logical.Storage, params NkeyParameters) ([]string, error) {

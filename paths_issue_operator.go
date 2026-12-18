@@ -185,6 +185,10 @@ func (b *NatsBackend) pathAddOperatorIssue(ctx context.Context, req *logical.Req
 	if err != nil {
 		return logical.ErrorResponse(DecodeFailedError), logical.ErrInvalidRequest
 	}
+	if params.ImportSeed != "" {
+		b.importLock.Lock()
+		defer b.importLock.Unlock()
+	}
 	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
 
 	err = addOperatorIssue(ctx, req.Storage, params)
@@ -258,12 +262,12 @@ func addOperatorIssue(ctx context.Context, storage logical.Storage, params Issue
 		Msgf("issue operator")
 
 	// store issue
-	issue, imported, err := storeOperatorIssue(ctx, storage, params)
+	issue, keyImported, err := storeOperatorIssue(ctx, storage, params)
 	if err != nil {
 		return err
 	}
 
-	err = refreshOperator(ctx, storage, issue, imported)
+	err = refreshOperator(ctx, storage, issue, keyImported)
 	if err != nil {
 		return err
 	}
@@ -312,11 +316,11 @@ func refreshAccountResolvers(ctx context.Context, storage logical.Storage, issue
 	return nil
 }
 
-// refreshOperator creates missing nkeys, using imported for the operator key, then re-signs the JWT.
-func refreshOperator(ctx context.Context, storage logical.Storage, issue *IssueOperatorStorage, imported *NKeyStorage) error {
+// refreshOperator creates missing nkeys and re-signs the JWT; keyImported reports a key stored with the issue.
+func refreshOperator(ctx context.Context, storage logical.Storage, issue *IssueOperatorStorage, keyImported bool) error {
 
 	// create nkey and signing nkeys
-	err := issueOperatorNkeys(ctx, storage, *issue, imported)
+	err := issueOperatorNkeys(ctx, storage, *issue, keyImported)
 	if err != nil {
 		return err
 	}
@@ -413,12 +417,12 @@ func deleteOperatorIssue(ctx context.Context, storage logical.Storage, params Is
 	return deleteFromStorage(ctx, storage, path)
 }
 
-func storeOperatorIssue(ctx context.Context, storage logical.Storage, params IssueOperatorParameters) (*IssueOperatorStorage, *NKeyStorage, error) {
+func storeOperatorIssue(ctx context.Context, storage logical.Storage, params IssueOperatorParameters) (*IssueOperatorStorage, bool, error) {
 	path := getOperatorIssuePath(params.Operator)
 
 	issue, err := getFromStorage[IssueOperatorStorage](ctx, storage, path)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	exists := issue != nil
 	if !exists {
@@ -427,15 +431,15 @@ func storeOperatorIssue(ctx context.Context, storage logical.Storage, params Iss
 
 	algorithm, err := resolveAlgorithm(params.Algorithm, issue.Algorithm, exists, "operator")
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	signingKeys, err := resolveSigningKeys(params.Claims.SigningKeys, issue.Claims.SigningKeys, "operator")
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	for _, sk := range signingKeys {
 		if !canSign(algorithm, sk.Algorithm) {
-			return nil, nil, fmt.Errorf(
+			return nil, false, fmt.Errorf(
 				"an %s operator cannot have %s signing key %s",
 				algorithm, sk.Algorithm, sk.Name,
 			)
@@ -443,21 +447,21 @@ func storeOperatorIssue(ctx context.Context, storage logical.Storage, params Iss
 	}
 	err = checkStoredOperatorKeys(ctx, storage, params.Operator, algorithm, signingKeys)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	err = checkStoredAccounts(ctx, storage, params.Operator, algorithm, signingKeys)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	if params.CreateSystemAccount {
 		err = checkNewSystemAccount(ctx, storage, params.Operator, algorithm)
 		if err != nil {
-			return nil, nil, err
+			return nil, false, err
 		}
 	}
 	imported, err := operatorImport(ctx, storage, params, algorithm)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 
 	if exists {
@@ -468,10 +472,10 @@ func storeOperatorIssue(ctx context.Context, storage logical.Storage, params Iss
 			}
 			accounts, err := accountsUsingSigningKey(ctx, storage, params.Operator, signingKey)
 			if err != nil {
-				return nil, nil, err
+				return nil, false, err
 			}
 			if len(accounts) > 0 {
-				return nil, nil, fmt.Errorf(
+				return nil, false, fmt.Errorf(
 					"operator signing key %s is used by accounts: %s",
 					signingKey, strings.Join(accounts, ", "),
 				)
@@ -487,7 +491,7 @@ func storeOperatorIssue(ctx context.Context, storage logical.Storage, params Iss
 				}
 				err := deleteOperatorSigningNkey(ctx, storage, p)
 				if err != nil {
-					return nil, nil, err
+					return nil, false, err
 				}
 			}
 		}
@@ -503,11 +507,11 @@ func storeOperatorIssue(ctx context.Context, storage logical.Storage, params Iss
 	issue.TLSClientCert = params.TLSClientCert
 	issue.TLSClientKey = params.TLSClientKey
 	issue.TLSFirst = params.TLSFirst
-	err = storeInStorage(ctx, storage, path, issue)
+	err = storeIssueWithKey(ctx, storage, path, issue, getOperatorNkeyPath(params.Operator), imported)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
-	return issue, imported, nil
+	return issue, imported != nil, nil
 }
 
 func checkStoredOperatorKeys(ctx context.Context, storage logical.Storage, operator string, algorithm string, signingKeys []common.SigningKey) error {
@@ -618,11 +622,12 @@ func operatorImport(ctx context.Context, storage logical.Storage, params IssueOp
 	return &NKeyStorage{Seed: seed}, nil
 }
 
-func issueOperatorNkeys(ctx context.Context, storage logical.Storage, issue IssueOperatorStorage, imported *NKeyStorage) error {
-	refreshAccounts, err := addOperatorNkey(ctx, storage, issue.Operator, issue.Algorithm, imported)
+func issueOperatorNkeys(ctx context.Context, storage logical.Storage, issue IssueOperatorStorage, keyImported bool) error {
+	created, err := addOperatorNkey(ctx, storage, issue.Operator, issue.Algorithm)
 	if err != nil {
 		return err
 	}
+	refreshAccounts := created || keyImported
 
 	// issue operator siginig nkeys
 	for _, signingKey := range issue.Claims.SigningKeys {
@@ -862,7 +867,7 @@ func updateAccountIssues(ctx context.Context, storage logical.Storage, issue Iss
 		if acc == nil {
 			continue
 		}
-		err = refreshAccount(ctx, storage, acc, nil)
+		err = refreshAccount(ctx, storage, acc, false)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("account %s: %w", account, err))
 		}

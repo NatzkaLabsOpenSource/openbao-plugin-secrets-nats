@@ -256,18 +256,18 @@ func addAccountIssue(ctx context.Context, storage logical.Storage, params IssueA
 		Msgf("issue account")
 
 	// store issue
-	issue, imported, err := storeAccountIssue(ctx, storage, params)
+	issue, keyImported, err := storeAccountIssue(ctx, storage, params)
 	if err != nil {
 		return err
 	}
 
-	return refreshAccount(ctx, storage, issue, imported)
+	return refreshAccount(ctx, storage, issue, keyImported)
 }
 
-// refreshAccount creates missing nkeys, using imported for the account key, then re-signs and pushes the JWT.
-func refreshAccount(ctx context.Context, storage logical.Storage, issue *IssueAccountStorage, imported *NKeyStorage) error {
+// refreshAccount creates missing nkeys, re-signs and pushes the JWT; keyImported reports a key stored with the issue.
+func refreshAccount(ctx context.Context, storage logical.Storage, issue *IssueAccountStorage, keyImported bool) error {
 	// create nkey and signing nkeys
-	err := issueAccountNKeys(ctx, storage, *issue, imported)
+	err := issueAccountNKeys(ctx, storage, *issue, keyImported)
 	if err != nil {
 		return err
 	}
@@ -392,12 +392,12 @@ func storeAccountIssueUpdate(ctx context.Context, storage logical.Storage, issue
 	return issue, nil
 }
 
-func storeAccountIssue(ctx context.Context, storage logical.Storage, params IssueAccountParameters) (*IssueAccountStorage, *NKeyStorage, error) {
+func storeAccountIssue(ctx context.Context, storage logical.Storage, params IssueAccountParameters) (*IssueAccountStorage, bool, error) {
 	path := getAccountIssuePath(params.Operator, params.Account)
 
 	issue, err := getFromStorage[IssueAccountStorage](ctx, storage, path)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	exists := issue != nil
 	if !exists {
@@ -406,27 +406,27 @@ func storeAccountIssue(ctx context.Context, storage logical.Storage, params Issu
 
 	algorithm, err := resolveAlgorithm(params.Algorithm, issue.Algorithm, exists, "account")
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	signingKeys, err := resolveSigningKeys(params.Claims.SigningKeys, issue.Claims.SigningKeys, "account")
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	err = checkAccountSigner(ctx, storage, params.Operator, params.UseSigningKey, algorithm, signingKeys)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	err = checkStoredAccountKeys(ctx, storage, params.Operator, params.Account, algorithm, signingKeys)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	err = checkStoredUsers(ctx, storage, params.Operator, params.Account, algorithm, signingKeys)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 	imported, err := accountImport(ctx, storage, params, algorithm)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
 
 	if exists {
@@ -437,10 +437,10 @@ func storeAccountIssue(ctx context.Context, storage logical.Storage, params Issu
 			}
 			users, err := usersUsingSigningKey(ctx, storage, params.Operator, params.Account, signingKey)
 			if err != nil {
-				return nil, nil, err
+				return nil, false, err
 			}
 			if len(users) > 0 {
-				return nil, nil, fmt.Errorf(
+				return nil, false, fmt.Errorf(
 					"account signing key %s is used by users: %s",
 					signingKey, strings.Join(users, ", "),
 				)
@@ -457,7 +457,7 @@ func storeAccountIssue(ctx context.Context, storage logical.Storage, params Issu
 				}
 				err := deleteAccountSigningNkey(ctx, storage, p)
 				if err != nil {
-					return nil, nil, err
+					return nil, false, err
 				}
 			}
 		}
@@ -471,11 +471,12 @@ func storeAccountIssue(ctx context.Context, storage logical.Storage, params Issu
 	issue.UseSigningKey = params.UseSigningKey
 	issue.RevocationsTTL = params.RevocationsTTL
 
-	err = storeInStorage(ctx, storage, path, issue)
+	keyPath := getAccountNkeyPath(params.Operator, params.Account)
+	err = storeIssueWithKey(ctx, storage, path, issue, keyPath, imported)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
-	return issue, imported, nil
+	return issue, imported != nil, nil
 }
 
 // checkAccountSigner fails when the operator key that signs the account cannot sign its key or signing keys.
@@ -669,11 +670,12 @@ func accountIDOf(key *NKeyStorage) (string, error) {
 	return keyIDFromSeed(key.Seed)
 }
 
-func issueAccountNKeys(ctx context.Context, storage logical.Storage, issue IssueAccountStorage, imported *NKeyStorage) error {
-	created, err := addAccountNkey(ctx, storage, issue.Operator, issue.Account, issue.Algorithm, imported)
+func issueAccountNKeys(ctx context.Context, storage logical.Storage, issue IssueAccountStorage, keyImported bool) error {
+	created, err := addAccountNkey(ctx, storage, issue.Operator, issue.Account, issue.Algorithm)
 	if err != nil {
 		return err
 	}
+	created = created || keyImported
 	refreshTheOperator := created && issue.Account == DefaultSysAccountName
 	refreshUsers := created
 
@@ -701,7 +703,7 @@ func issueAccountNKeys(ctx context.Context, storage logical.Storage, issue Issue
 			return nil
 		}
 
-		err = refreshOperator(ctx, storage, op, nil)
+		err = refreshOperator(ctx, storage, op, false)
 		if err != nil {
 			return err
 		}
@@ -894,7 +896,7 @@ func updateUserIssues(ctx context.Context, storage logical.Storage, issue IssueA
 		if user == nil {
 			continue
 		}
-		err = refreshUser(ctx, storage, user, nil)
+		err = refreshUser(ctx, storage, user)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("user %s: %w", name, err))
 		}
@@ -1158,11 +1160,6 @@ func updateAccountStatus(ctx context.Context, storage logical.Storage, issue *Is
 	return nil
 }
 
-func IsNatsUrl(url string) bool {
-	url = strings.ToLower(strings.TrimSpace(url))
-	return strings.HasPrefix(url, "nats://") || strings.HasPrefix(url, ",nats://")
-}
-
 func accountSignerExists(ctx context.Context, storage logical.Storage, account *IssueAccountStorage) (bool, error) {
 	var nkey *NKeyStorage
 	var err error
@@ -1202,5 +1199,5 @@ func addUserToRevocationList(ctx context.Context, storage logical.Storage, accou
 		return err
 	}
 	// reissue account jwt and push by refresing account
-	return refreshAccount(ctx, storage, account, nil)
+	return refreshAccount(ctx, storage, account, false)
 }

@@ -119,24 +119,32 @@ func createResponseNkeyData(nkey *NKeyStorage) (*logical.Response, error) {
 	return resp, nil
 }
 
-// addNkey stores imported, or a new key of algorithm, unless a key is already stored at path.
-func addNkey(ctx context.Context, storage logical.Storage, path string, prefix nkeys.PrefixByte, algorithm string, imported *NKeyStorage) (bool, error) {
+// addNkey stores a new key of algorithm unless a key is already stored at path.
+func addNkey(ctx context.Context, storage logical.Storage, path string, prefix nkeys.PrefixByte, algorithm string) (bool, error) {
 	stored, err := getFromStorage[NKeyStorage](ctx, storage, path)
 	if err != nil || stored != nil {
 		return false, err
 	}
 
-	nkey := imported
-	if nkey == nil {
-		log.Info().Msg("nkey does not exist. creating new one")
-		seed, err := createSeed(prefix, algorithm)
-		if err != nil {
-			return false, err
-		}
-		nkey = &NKeyStorage{Seed: seed}
+	log.Info().Msg("nkey does not exist. creating new one")
+	seed, err := createSeed(prefix, algorithm)
+	if err != nil {
+		return false, err
 	}
+	return true, storeInStorage(ctx, storage, path, &NKeyStorage{Seed: seed})
+}
 
-	return true, storeInStorage(ctx, storage, path, nkey)
+// storeIssueWithKey stores an issue together with the key imported for it.
+func storeIssueWithKey[T any](ctx context.Context, storage logical.Storage, path string, issue *T, keyPath string, imported *NKeyStorage) error {
+	return logical.WithTransaction(ctx, storage, func(s logical.Storage) error {
+		// without transactions, a key without its issue is recoverable, an issue without its imported key is not
+		if imported != nil {
+			if err := storeInStorage(ctx, s, keyPath, imported); err != nil {
+				return err
+			}
+		}
+		return storeInStorage(ctx, s, path, issue)
+	})
 }
 
 func listNkeys(ctx context.Context, storage logical.Storage, path string) ([]string, error) {

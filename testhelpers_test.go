@@ -4,9 +4,11 @@ import (
 	"context"
 	"testing"
 
+	"github.com/hashicorp/go-hclog"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 	"github.com/openbao/openbao/sdk/v2/logical"
+	"github.com/openbao/openbao/sdk/v2/physical/inmem"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,6 +59,31 @@ type testClient struct {
 func newTestClient(t *testing.T) *testClient {
 	b, s := getTestBackend(t)
 	return &testClient{t: t, b: b, s: s}
+}
+
+// newTestClientOn returns a client for a backend on storage with system view system.
+func newTestClientOn(t *testing.T, storage logical.Storage, system logical.SystemView) *testClient {
+	config := logical.TestBackendConfig()
+	config.StorageView = storage
+	config.Logger = hclog.NewNullLogger()
+	config.System = system
+	b, err := Factory(context.Background(), config)
+	require.NoError(t, err)
+	return &testClient{t: t, b: b.(*NatsBackend), s: storage}
+}
+
+func transactionalStorage(t *testing.T) logical.Storage {
+	backend, err := inmem.NewInmem(nil, hclog.NewNullLogger())
+	require.NoError(t, err)
+	return logical.NewLogicalStorage(backend)
+}
+
+// storages returns in-memory storage without and with transactions.
+func storages(t *testing.T) map[string]logical.Storage {
+	return map[string]logical.Storage{
+		"plain":         new(logical.InmemStorage),
+		"transactional": transactionalStorage(t),
+	}
 }
 
 func (c *testClient) request(op logical.Operation, path string, data map[string]interface{}) *logical.Response {

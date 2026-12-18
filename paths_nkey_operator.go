@@ -85,12 +85,12 @@ func deleteOperatorNkey(ctx context.Context, storage logical.Storage, params Nke
 	return deleteNkey(ctx, storage, path)
 }
 
-func addOperatorNkey(ctx context.Context, storage logical.Storage, operator string, algorithm string, imported *NKeyStorage) (bool, error) {
+func addOperatorNkey(ctx context.Context, storage logical.Storage, operator string, algorithm string) (bool, error) {
 	log.Info().
 		Str("operator", operator).
 		Msg("create operator nkey")
 
-	return addNkey(ctx, storage, getOperatorNkeyPath(operator), nkeys.PrefixByteOperator, algorithm, imported)
+	return addNkey(ctx, storage, getOperatorNkeyPath(operator), nkeys.PrefixByteOperator, algorithm)
 }
 
 func listOperatorNkeys(ctx context.Context, storage logical.Storage) ([]string, error) {

@@ -105,7 +105,7 @@ func addOperatorSigningNkey(ctx context.Context, storage logical.Storage, operat
 		Msg("create operator signing nkey")
 
 	path := getOperatorSigningNkeyPath(operator, signing)
-	return addNkey(ctx, storage, path, nkeys.PrefixByteOperator, algorithm, nil)
+	return addNkey(ctx, storage, path, nkeys.PrefixByteOperator, algorithm)
 }
 
 func listOperatorSigningNkeys(ctx context.Context, storage logical.Storage, params NkeyParameters) ([]string, error) {

@@ -115,7 +115,7 @@ func addAccountSigningNkey(ctx context.Context, storage logical.Storage, operato
 		Msg("create account signing nkey")
 
 	path := getAccountSigningNkeyPath(operator, account, signing)
-	return addNkey(ctx, storage, path, nkeys.PrefixByteAccount, algorithm, nil)
+	return addNkey(ctx, storage, path, nkeys.PrefixByteAccount, algorithm)
 }
 
 func listAccountSigningNkeys(ctx context.Context, storage logical.Storage, params NkeyParameters) ([]string, error) {

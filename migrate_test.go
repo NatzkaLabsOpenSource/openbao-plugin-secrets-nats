@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openbao/openbao/sdk/v2/helper/consts"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -164,4 +165,39 @@ func TestMigrateStorageSkipsUnreadableIssues(t *testing.T) {
 	version, err := getFromStorage[storedVersion](ctx, c.s, storageVersionPath)
 	require.NoError(t, err)
 	assert.Equal(t, storageVersion, version.Version)
+}
+
+func TestMigrateStorageTransactional(t *testing.T) {
+	ctx := context.Background()
+	c := newTestClientOn(t, transactionalStorage(t), logical.TestSystemView())
+	c.ok("issue/operator/op1", map[string]interface{}{
+		"algorithm": AlgorithmEd25519,
+		"claims":    operatorClaimsWith(signingKeys("opsk")...),
+	})
+	makeLegacy(t, c.s, "issue/")
+
+	require.NoError(t, c.b.Initialize(ctx, &logical.InitializationRequest{Storage: c.s}))
+	op, err := readOperatorIssue(ctx, c.s, IssueOperatorParameters{Operator: "op1"})
+	require.NoError(t, err)
+	assert.Equal(t, AlgorithmEd25519, op.Algorithm)
+	assert.Equal(t, []common.SigningKey{{Name: "opsk", Algorithm: AlgorithmEd25519}}, op.Claims.SigningKeys)
+}
+
+func TestMigrateStorageSkippedOnStandby(t *testing.T) {
+	ctx := context.Background()
+	c := newTestClient(t)
+	c.ok("issue/operator/op1", alg(AlgorithmEd25519))
+	makeLegacy(t, c.s, "issue/")
+
+	standby := newTestClientOn(t, c.s, &logical.StaticSystemView{
+		ReplicationStateVal: consts.ReplicationPerformanceStandby,
+	})
+	require.NoError(t, standby.b.Initialize(ctx, &logical.InitializationRequest{Storage: c.s}))
+
+	version, err := getFromStorage[storedVersion](ctx, c.s, storageVersionPath)
+	require.NoError(t, err)
+	assert.Nil(t, version)
+	op, err := readOperatorIssue(ctx, c.s, IssueOperatorParameters{Operator: "op1"})
+	require.NoError(t, err)
+	assert.Empty(t, op.Algorithm)
 }

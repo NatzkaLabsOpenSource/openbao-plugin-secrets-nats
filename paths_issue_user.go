@@ -251,18 +251,18 @@ func addUserIssue(ctx context.Context, storage logical.Storage, params IssueUser
 		Msgf("issue user")
 
 	// store issue
-	issue, imported, err := storeUserIssue(ctx, storage, params)
+	issue, err := storeUserIssue(ctx, storage, params)
 	if err != nil {
 		return err
 	}
 
-	return refreshUser(ctx, storage, issue, imported)
+	return refreshUser(ctx, storage, issue)
 }
 
-// refreshUser creates the user's nkey when missing, using imported, and re-pushes accounts for the push user.
-func refreshUser(ctx context.Context, storage logical.Storage, issue *IssueUserStorage, imported *NKeyStorage) error {
+// refreshUser creates the user's nkey when missing and re-pushes accounts for the push user.
+func refreshUser(ctx context.Context, storage logical.Storage, issue *IssueUserStorage) error {
 	// create nkey and signing nkeys
-	err := issueUserNKeys(ctx, storage, *issue, imported)
+	err := issueUserNKeys(ctx, storage, *issue)
 	if err != nil {
 		return err
 	}
@@ -385,23 +385,23 @@ func storeUserIssueUpdate(ctx context.Context, storage logical.Storage, issue *I
 	return issue, nil
 }
 
-func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUserParameters) (*IssueUserStorage, *NKeyStorage, error) {
+func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUserParameters) (*IssueUserStorage, error) {
 	account, err := readAccountIssue(ctx, storage, IssueAccountParameters{
 		Operator: params.Operator,
 		Account:  params.Account,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if account == nil {
-		return nil, nil, fmt.Errorf("account %s does not exist", params.Account)
+		return nil, fmt.Errorf("account %s does not exist", params.Account)
 	}
 
 	path := getUserIssuePath(params.Operator, params.Account, params.User)
 
 	issue, err := getFromStorage[IssueUserStorage](ctx, storage, path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	exists := issue != nil
 	if !exists {
@@ -410,27 +410,27 @@ func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUs
 
 	algorithm, err := resolveAlgorithm(params.Algorithm, issue.Algorithm, exists, "user")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	signer := account.Algorithm
 	if params.UseSigningKey != "" {
 		sk, ok := common.FindSigningKey(account.Claims.SigningKeys, params.UseSigningKey)
 		if !ok {
-			return nil, nil, fmt.Errorf("account signing key %s does not exist", params.UseSigningKey)
+			return nil, fmt.Errorf("account signing key %s does not exist", params.UseSigningKey)
 		}
 		signer = sk.Algorithm
 	}
 	err = checkSigner(signer, "account", algorithm, "user", nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	err = checkStoredKey(ctx, storage, getUserNkeyPath(params.Operator, params.Account, params.User), algorithm)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	imported, err := userImport(ctx, storage, params, algorithm)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	issue.Claims = params.Claims
@@ -440,11 +440,12 @@ func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUs
 	issue.Algorithm = algorithm
 	issue.UseSigningKey = params.UseSigningKey
 	issue.CredsTTL = params.CredsTTL
-	err = storeInStorage(ctx, storage, path, issue)
+	keyPath := getUserNkeyPath(params.Operator, params.Account, params.User)
+	err = storeIssueWithKey(ctx, storage, path, issue, keyPath, imported)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return issue, imported, nil
+	return issue, nil
 }
 
 // userImport checks params.ImportSeed and returns the key to store when the user has none yet.
@@ -474,7 +475,8 @@ func userImport(ctx context.Context, storage logical.Storage, params IssueUserPa
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := listAccountIssues(ctx, storage, params.Operator)
+	// include users left from deleted accounts, which come back when the account is recreated
+	accounts, err := listNames(ctx, storage, getAccountIssuePath(params.Operator, ""))
 	if err != nil {
 		return nil, err
 	}
@@ -514,8 +516,8 @@ func userImport(ctx context.Context, storage logical.Storage, params IssueUserPa
 	return &NKeyStorage{Seed: seed}, nil
 }
 
-func issueUserNKeys(ctx context.Context, storage logical.Storage, issue IssueUserStorage, imported *NKeyStorage) error {
-	_, err := addUserNkey(ctx, storage, issue.Operator, issue.Account, issue.User, issue.Algorithm, imported)
+func issueUserNKeys(ctx context.Context, storage logical.Storage, issue IssueUserStorage) error {
+	_, err := addUserNkey(ctx, storage, issue.Operator, issue.Account, issue.User, issue.Algorithm)
 	if err != nil {
 		return err
 	}

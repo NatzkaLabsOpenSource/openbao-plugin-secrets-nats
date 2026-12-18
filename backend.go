@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/helper/locksutil"
@@ -16,9 +15,8 @@ import (
 // NatsBackend is the NATS secrets engine.
 type NatsBackend struct {
 	*framework.Backend
-	lock   sync.RWMutex
-	client *NatsClient
-	locks  []*sync.Mutex
+	locks      []*sync.Mutex
+	importLock sync.Mutex
 }
 
 // Factory creates and sets up the backend.
@@ -37,25 +35,15 @@ func backend() *NatsBackend {
 
 	b.Backend = &framework.Backend{
 		Help: strings.TrimSpace(backendHelp),
-		PathsSpecial: &logical.Paths{
-			LocalStorage: []string{},
-			SealWrapStorage: []string{
-				"config",
-				"role/*",
-			},
-		},
 		Paths: framework.PathAppend(
 			pathNkey(&b),
 			pathJWT(&b),
 			pathIssue(&b),
 			pathCreds(&b),
-			[]*framework.Path{},
 		),
-		BackendType:       logical.TypeLogical,
-		Invalidate:        b.invalidate,
-		WALRollbackMinAge: 30 * time.Second,
-		PeriodicFunc:      b.periodicFunc,
-		InitializeFunc:    b.initialize,
+		BackendType:    logical.TypeLogical,
+		PeriodicFunc:   b.periodicFunc,
+		InitializeFunc: b.initialize,
 	}
 
 	return &b
@@ -67,55 +55,6 @@ and users, and creds files for users. Operators, accounts and users are
 configured through the issue/ paths; nkey/, jwt/ and creds/ are read-only.
 Account JWTs can be pushed to a NATS account server.
 `
-
-// reset clears any client configuration for a new
-// backend to be configured
-func (b *NatsBackend) reset() {
-	b.lock.Lock()
-	defer b.lock.Unlock()
-	b.client = nil
-}
-
-// invalidate clears an existing client configuration in
-// the backend
-func (b *NatsBackend) invalidate(ctx context.Context, key string) {
-	if key == "config" {
-		b.reset()
-	}
-}
-
-// getClient locks the backend as it configures and creates a
-// a new client for the target API
-func (b *NatsBackend) getClient(ctx context.Context, s logical.Storage) (*NatsClient, error) {
-	b.lock.RLock()
-	unlockFunc := b.lock.RUnlock
-	defer func() { unlockFunc() }()
-
-	if b.client != nil {
-		return b.client, nil
-	}
-
-	b.lock.RUnlock()
-	b.lock.Lock()
-	unlockFunc = b.lock.Unlock
-	return b.client, nil
-}
-
-func (b *NatsBackend) put(ctx context.Context, s logical.Storage, path string, data interface{}) error {
-	b.lock.Lock()
-	defer b.lock.Unlock()
-
-	entry, err := logical.StorageEntryJSON(path, data)
-	if err != nil {
-		return fmt.Errorf("error creating storage entry: %w", err)
-	}
-
-	if err := s.Put(ctx, entry); err != nil {
-		return fmt.Errorf("error writing to backend: %w", err)
-	}
-
-	return nil
-}
 
 func getFromStorage[T any](ctx context.Context, s logical.Storage, path string) (*T, error) {
 	if path == "" {
@@ -271,7 +210,7 @@ func periodicRefreshUserIssue(ctx context.Context, storage logical.Storage, oper
 		return err
 	}
 	if !issue.Status.User.Nkey || nkey == nil {
-		return refreshUser(ctx, storage, issue, nil)
+		return refreshUser(ctx, storage, issue)
 	}
 	return nil
 }
@@ -304,7 +243,7 @@ func (b *NatsBackend) periodicRefreshAccountIssue(ctx context.Context, storage l
 	nkeyMissing := !issue.Status.Account.Nkey || nkey == nil
 
 	if jwtMissing || nkeyMissing || anyExpiredRevocations(issue) {
-		return refreshAccount(ctx, storage, issue, nil)
+		return refreshAccount(ctx, storage, issue, false)
 	}
 	return nil
 }

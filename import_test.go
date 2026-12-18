@@ -1,10 +1,17 @@
 package natsbackend
 
 import (
+	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nkeys"
+	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestImportSeed(t *testing.T) {
@@ -169,4 +176,94 @@ func TestImportSystemAccountID(t *testing.T) {
 		"importId":   accountID,
 	})
 	assert.Equal(t, accountID, c.operatorClaims("op1").SystemAccount)
+}
+
+func TestImportSeedOfUserLeftFromDeletedAccount(t *testing.T) {
+	c := newTestClient(t)
+	c.ok("issue/operator/op1", alg(AlgorithmEd25519))
+	c.ok("issue/operator/op1/account/acc1", alg(AlgorithmEd25519))
+	c.ok("issue/operator/op1/account/acc1/user/u1", alg(AlgorithmEd25519))
+	seed := c.read("nkey/operator/op1/account/acc1/user/u1")["seed"]
+	c.delete("issue/operator/op1/account/acc1")
+
+	c.ok("issue/operator/op1/account/acc2", alg(AlgorithmEd25519))
+	msg := c.fails("issue/operator/op1/account/acc2/user/u2", map[string]interface{}{
+		"algorithm":  AlgorithmEd25519,
+		"importSeed": seed,
+	})
+	assert.Contains(t, msg, "importSeed is already the key of user u1 in account acc1")
+}
+
+// slowStorage delays writes so concurrent requests all pass their checks before the first write.
+type slowStorage struct {
+	logical.Storage
+}
+
+func (s slowStorage) Put(ctx context.Context, entry *logical.StorageEntry) error {
+	time.Sleep(10 * time.Millisecond)
+	return s.Storage.Put(ctx, entry)
+}
+
+func TestConcurrentOperatorImportsOfOneSeed(t *testing.T) {
+	c := newTestClientOn(t, slowStorage{new(logical.InmemStorage)}, logical.TestSystemView())
+	seed, _ := newSeed(t, nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+
+	var wg sync.WaitGroup
+	var created atomic.Int32
+	for i := range 8 {
+		wg.Go(func() {
+			resp, err := c.b.HandleRequest(context.Background(), &logical.Request{
+				Operation: logical.UpdateOperation,
+				Path:      fmt.Sprintf("issue/operator/op%d", i),
+				Storage:   c.s,
+				Data: map[string]interface{}{
+					"algorithm":  AlgorithmEd25519,
+					"importSeed": seed,
+				},
+			})
+			if err == nil && (resp == nil || !resp.IsError()) {
+				created.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	assert.Equal(t, int32(1), created.Load())
+}
+
+func TestImportedKeyIsStoredWithItsIssue(t *testing.T) {
+	ctx := context.Background()
+	for name, storage := range storages(t) {
+		t.Run(name, func(t *testing.T) {
+			c := newTestClientOn(t, storage, logical.TestSystemView())
+			c.ok("issue/operator/op1", alg(AlgorithmMLDSA44))
+			_, original := newSeed(t, nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+			accountID, _ := original.ID()
+			accountSeed, _ := newSeed(t, nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+			userSeed, _ := newSeed(t, nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+
+			// requests that stop after storing the issue, before creating keys and JWTs
+			_, _, err := storeAccountIssue(ctx, c.s, IssueAccountParameters{
+				Operator:   "op1",
+				Account:    "acc1",
+				Algorithm:  AlgorithmMLDSA44,
+				ImportSeed: accountSeed,
+				ImportID:   accountID,
+			})
+			require.NoError(t, err)
+			_, err = storeUserIssue(ctx, c.s, IssueUserParameters{
+				Operator:   "op1",
+				Account:    "acc1",
+				User:       "u1",
+				Algorithm:  AlgorithmMLDSA44,
+				ImportSeed: userSeed,
+			})
+			require.NoError(t, err)
+
+			require.NoError(t, c.b.periodicFunc(ctx, &logical.Request{Storage: c.s}))
+			assert.Equal(t, accountSeed, c.read("nkey/operator/op1/account/acc1")["seed"])
+			assert.Equal(t, accountID, c.read("issue/operator/op1/account/acc1")["accountId"])
+			assert.Equal(t, userSeed, c.read("nkey/operator/op1/account/acc1/user/u1")["seed"])
+			assert.Equal(t, accountID, c.accountClaims("op1", "acc1").Subject)
+		})
+	}
 }

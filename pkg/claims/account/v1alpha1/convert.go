@@ -99,14 +99,6 @@ func convertLimits(in *Account, out *jwt.Account) {
 	}
 }
 
-func convertSigningKeyKind(kind string) jwt.ScopeType {
-	switch kind {
-	case "user":
-		return jwt.UserScopeType
-	}
-	return jwt.UserScopeType
-}
-
 func convertRevocations(in *Account, out *jwt.Account) {
 	if in.Revocations == nil {
 		return
