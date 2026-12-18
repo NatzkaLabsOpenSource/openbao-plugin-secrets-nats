@@ -1,9 +1,13 @@
 {
+  "algorithm": "ed25519",
   "useSigningKey": "opsk1",
   "claims": {
     "account": {
       "signingKeys": [
-        "sask1"
+        {
+          "name": "sask1",
+          "algorithm": "ed25519"
+        }
       ],
       "limits": {
         "subs": -1,

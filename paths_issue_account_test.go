@@ -26,7 +26,7 @@ func TestCRUDAccountIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -73,7 +73,7 @@ func TestCRUDAccountIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -81,7 +81,7 @@ func TestCRUDAccountIssue(t *testing.T) {
 		//////////////////////////
 		// That will be requested
 		//////////////////////////
-		stm.StructToMap(&IssueAccountParameters{}, &request)
+		stm.StructToMap(&IssueAccountParameters{Algorithm: AlgorithmEd25519}, &request)
 
 		//////////////////////////
 		// That will be expected
@@ -89,6 +89,7 @@ func TestCRUDAccountIssue(t *testing.T) {
 		expected = IssueAccountData{
 			Operator:      "op1",
 			Account:       "ac1",
+			Algorithm:     AlgorithmEd25519,
 			UseSigningKey: "",
 			Claims:        accountv1.AccountClaims{},
 			Status: IssueAccountStatus{
@@ -127,6 +128,8 @@ func TestCRUDAccountIssue(t *testing.T) {
 		// Compare the expected and current
 		//////////////////////////////////
 		stm.MapToStruct(resp.Data, &current)
+		assert.NotEmpty(t, current.AccountID)
+		expected.AccountID = current.AccountID
 		assert.Equal(t, expected, current)
 
 		//////////////////////////
@@ -154,6 +157,7 @@ func TestCRUDAccountIssue(t *testing.T) {
 		expected = IssueAccountData{
 			Operator:       "op1",
 			Account:        "ac1",
+			Algorithm:      AlgorithmEd25519,
 			RevocationsTTL: 5,
 			Claims: accountv1.AccountClaims{
 				Account: accountv1.Account{
@@ -199,6 +203,8 @@ func TestCRUDAccountIssue(t *testing.T) {
 		// Compare the expected and current
 		//////////////////////////////////
 		stm.MapToStruct(resp.Data, &current)
+		assert.NotEmpty(t, current.AccountID)
+		expected.AccountID = current.AccountID
 		assert.Equal(t, expected, current)
 
 		//////////////////////////////////
@@ -246,7 +252,7 @@ func TestCRUDAccountIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      path,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -281,7 +287,7 @@ func TestCRUDAccountIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -293,7 +299,7 @@ func TestCRUDAccountIssue(t *testing.T) {
 				Operation: logical.CreateOperation,
 				Path:      path,
 				Storage:   reqStorage,
-				Data:      map[string]interface{}{},
+				Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 			})
 			assert.NoError(t, err)
 			assert.False(t, resp.IsError())
@@ -359,7 +365,7 @@ func TestAccountBeforeOperatorCreatingSysAccount(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      path + "/ac1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.True(t, resp.IsError())
@@ -368,7 +374,7 @@ func TestAccountBeforeOperatorCreatingSysAccount(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      path + "/ac2",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.True(t, resp.IsError())
@@ -399,6 +405,7 @@ func TestAccountBeforeOperatorCreatingSysAccount(t *testing.T) {
 		// the sys account and puts the sys account's information in it's JWT.
 		// 2.1 create operator and let it create the sys account
 		stm.StructToMap(&IssueOperatorParameters{
+			Algorithm:           AlgorithmEd25519,
 			CreateSystemAccount: true,
 		}, &request)
 
@@ -555,7 +562,7 @@ func TestAccountBeforeOperatorAndSysAccount(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      path,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.True(t, resp.IsError())
@@ -589,7 +596,7 @@ func TestAccountBeforeOperatorAndSysAccount(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -650,7 +657,7 @@ func TestAccountBeforeOperatorAndSysAccount(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1/account/" + DefaultSysAccountName,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())

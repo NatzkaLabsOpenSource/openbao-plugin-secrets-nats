@@ -2,11 +2,9 @@ package natsbackend
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/nats-io/nkeys"
 	"github.com/openbao/openbao/sdk/v2/framework"
-	"github.com/openbao/openbao/sdk/v2/helper/locksutil"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/rs/zerolog/log"
 )
@@ -21,31 +19,14 @@ func pathOperatorNkey(b *NatsBackend) []*framework.Path {
 					Description: "operator identifier",
 					Required:    false,
 				},
-				"seed": {
-					Type:        framework.TypeString,
-					Description: "Nkey seed",
-					Required:    false,
-				},
 			},
 			Operations: map[logical.Operation]framework.OperationHandler{
-				logical.CreateOperation: &framework.PathOperation{
-					Callback:   b.pathAddOperatorNkey,
-					Deprecated: true,
-				},
-				logical.UpdateOperation: &framework.PathOperation{
-					Callback:   b.pathAddOperatorNkey,
-					Deprecated: true,
-				},
 				logical.ReadOperation: &framework.PathOperation{
 					Callback: b.pathReadOperatorNkey,
 				},
-				logical.DeleteOperation: &framework.PathOperation{
-					Callback:   b.pathDeleteOperatorNkey,
-					Deprecated: true,
-				},
 			},
-			HelpSynopsis:    `Manages operator Nkeys.`,
-			HelpDescription: `On create/update: If no operator Nkey seed is passed, a corresponding Nkey is generated.`,
+			HelpSynopsis:    `Reads operator Nkeys.`,
+			HelpDescription: `Operator Nkeys are created through issue/operator.`,
 		},
 		{
 			Pattern: "nkey/operator/?$",
@@ -58,22 +39,6 @@ func pathOperatorNkey(b *NatsBackend) []*framework.Path {
 			HelpDescription: "pathRoleListHelpDescription",
 		},
 	}
-}
-
-func (b *NatsBackend) pathAddOperatorNkey(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
-	err := data.Validate()
-	if err != nil {
-		return logical.ErrorResponse(InvalidParametersError), logical.ErrInvalidRequest
-	}
-
-	params := nkeyParams(data)
-	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-
-	err = addOperatorNkey(ctx, req.Storage, params)
-	if err != nil {
-		return logical.ErrorResponse(fmt.Sprintf("%s: %s", AddingNkeyFailedError, err.Error())), nil
-	}
-	return deprecatedWrite(), nil
 }
 
 func (b *NatsBackend) pathReadOperatorNkey(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
@@ -110,23 +75,6 @@ func (b *NatsBackend) pathListOperatorNkeys(ctx context.Context, req *logical.Re
 	return logical.ListResponse(entries), nil
 }
 
-func (b *NatsBackend) pathDeleteOperatorNkey(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
-	err := data.Validate()
-	if err != nil {
-		return logical.ErrorResponse(InvalidParametersError), logical.ErrInvalidRequest
-	}
-
-	params := nkeyParams(data)
-	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-
-	// when a key is given, store it
-	err = deleteOperatorNkey(ctx, req.Storage, params)
-	if err != nil {
-		return logical.ErrorResponse(DeleteNkeyFailedError), nil
-	}
-	return deprecatedWrite(), nil
-}
-
 func readOperatorNkey(ctx context.Context, storage logical.Storage, params NkeyParameters) (*NKeyStorage, error) {
 	path := getOperatorNkeyPath(params.Operator)
 	return readNkey(ctx, storage, path)
@@ -137,30 +85,12 @@ func deleteOperatorNkey(ctx context.Context, storage logical.Storage, params Nke
 	return deleteNkey(ctx, storage, path)
 }
 
-func addOperatorNkey(ctx context.Context, storage logical.Storage, params NkeyParameters) error {
+func addOperatorNkey(ctx context.Context, storage logical.Storage, operator string, algorithm string) (bool, error) {
 	log.Info().
-		Str("operator", params.Operator).
-		Msg("create/update operator nkey")
+		Str("operator", operator).
+		Msg("create operator nkey")
 
-	path := getOperatorNkeyPath(params.Operator)
-	err := addNkey(ctx, storage, path, nkeys.PrefixByteOperator, params, "operator")
-	if err != nil {
-		return err
-	}
-
-	iParams := IssueOperatorParameters{
-		Operator: params.Operator,
-	}
-
-	issue, err := readOperatorIssue(ctx, storage, iParams)
-	if err != nil {
-		return err
-	}
-	if issue == nil {
-		//ignore error, try to create issue
-		addOperatorIssue(ctx, storage, iParams)
-	}
-	return nil
+	return addNkey(ctx, storage, getOperatorNkeyPath(operator), nkeys.PrefixByteOperator, algorithm)
 }
 
 func listOperatorNkeys(ctx context.Context, storage logical.Storage) ([]string, error) {

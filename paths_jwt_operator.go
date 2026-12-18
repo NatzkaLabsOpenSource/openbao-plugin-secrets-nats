@@ -2,11 +2,8 @@ package natsbackend
 
 import (
 	"context"
-	"fmt"
 
-	"github.com/nats-io/jwt/v2"
 	"github.com/openbao/openbao/sdk/v2/framework"
-	"github.com/openbao/openbao/sdk/v2/helper/locksutil"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/rs/zerolog/log"
 )
@@ -21,31 +18,14 @@ func pathOperatorJWT(b *NatsBackend) []*framework.Path {
 					Description: "operator identifier",
 					Required:    false,
 				},
-				"jwt": {
-					Type:        framework.TypeString,
-					Description: "Operator JWT to import.",
-					Required:    false,
-				},
 			},
 			Operations: map[logical.Operation]framework.OperationHandler{
-				logical.CreateOperation: &framework.PathOperation{
-					Callback:   b.pathAddOperatorJWT,
-					Deprecated: true,
-				},
-				logical.UpdateOperation: &framework.PathOperation{
-					Callback:   b.pathAddOperatorJWT,
-					Deprecated: true,
-				},
 				logical.ReadOperation: &framework.PathOperation{
 					Callback: b.pathReadOperatorJWT,
 				},
-				logical.DeleteOperation: &framework.PathOperation{
-					Callback:   b.pathDeleteOperatorJWT,
-					Deprecated: true,
-				},
 			},
-			HelpSynopsis:    `Manages operator JWT.`,
-			HelpDescription: ``,
+			HelpSynopsis:    `Reads operator JWTs.`,
+			HelpDescription: `Operator JWTs are created through issue/operator.`,
 		},
 		{
 			Pattern: "jwt/operator/?$",
@@ -58,24 +38,6 @@ func pathOperatorJWT(b *NatsBackend) []*framework.Path {
 			HelpDescription: "pathRoleListHelpDescription",
 		},
 	}
-}
-
-func (b *NatsBackend) pathAddOperatorJWT(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
-
-	err := data.Validate()
-	if err != nil {
-		return logical.ErrorResponse(InvalidParametersError), logical.ErrInvalidRequest
-	}
-
-	params := jwtParams(data)
-	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-
-	err = addOperatorJWT(ctx, req.Storage, params)
-	if err != nil {
-		return logical.ErrorResponse(AddingJWTFailedError), nil
-	}
-	return deprecatedWrite(), nil
-
 }
 
 func (b *NatsBackend) pathReadOperatorJWT(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
@@ -112,23 +74,6 @@ func (b *NatsBackend) pathListOperatorJWTs(ctx context.Context, req *logical.Req
 	return logical.ListResponse(entries), nil
 }
 
-func (b *NatsBackend) pathDeleteOperatorJWT(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
-	err := data.Validate()
-	if err != nil {
-		return logical.ErrorResponse(InvalidParametersError), logical.ErrInvalidRequest
-	}
-
-	params := jwtParams(data)
-	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-
-	// when a key is given, store it
-	err = deleteOperatorJWT(ctx, req.Storage, params)
-	if err != nil {
-		return logical.ErrorResponse(DeleteJWTFailedError), nil
-	}
-	return deprecatedWrite(), nil
-}
-
 func readOperatorJWT(ctx context.Context, storage logical.Storage, params JWTParameters) (*JWTStorage, error) {
 	path := getOperatorJWTPath(params.Operator)
 	return readJWT(ctx, storage, path)
@@ -144,33 +89,7 @@ func addOperatorJWT(ctx context.Context, storage logical.Storage, params JWTPara
 		Str("operator", params.Operator).
 		Msg("create/update operator jwt")
 
-	if params.JWT == "" {
-		return fmt.Errorf("operator JWT is required")
-	} else {
-		err := validateJWT[jwt.OperatorClaims](params.JWT)
-		if err != nil {
-			return err
-		}
-	}
-
-	path := getOperatorJWTPath(params.Operator)
-	err := addJWT(ctx, storage, path, params)
-	if err != nil {
-		return err
-	}
-
-	iParams := IssueOperatorParameters{
-		Operator: params.Operator,
-	}
-	issue, err := readOperatorIssue(ctx, storage, iParams)
-	if err != nil {
-		return err
-	}
-	if issue == nil {
-		//ignore error, try to create issue
-		addOperatorIssue(ctx, storage, iParams)
-	}
-	return nil
+	return addJWT(ctx, storage, getOperatorJWTPath(params.Operator), params)
 }
 
 func listOperatorJWTs(ctx context.Context, storage logical.Storage) ([]string, error) {

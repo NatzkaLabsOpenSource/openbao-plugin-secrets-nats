@@ -2,12 +2,9 @@ package natsbackend
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"regexp"
 
 	"github.com/NatzkaLabsOpenSource/openbao-plugin-secrets-nats/pkg/stm"
-	"github.com/nats-io/jwt/v2"
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/rs/zerolog/log"
@@ -105,17 +102,4 @@ func listJWTs(ctx context.Context, storage logical.Storage, path string) ([]stri
 		}
 	}
 	return sorted, nil
-}
-
-func validateJWT[T any, P interface{ *T }](token string) error {
-	claims, err := jwt.Decode(token)
-	if err != nil {
-		return fmt.Errorf("error decoding jwt: %s", err.Error())
-	}
-	_, ok := claims.(P)
-	if !ok {
-		return errors.New("jwt token has wrong claim type")
-	}
-
-	return nil
 }

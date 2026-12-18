@@ -3,7 +3,6 @@ package natsbackend
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -13,6 +12,7 @@ import (
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/rs/zerolog/log"
 
+	"github.com/NatzkaLabsOpenSource/openbao-plugin-secrets-nats/pkg/claims/common"
 	"github.com/NatzkaLabsOpenSource/openbao-plugin-secrets-nats/pkg/claims/user/v1alpha1"
 	"github.com/NatzkaLabsOpenSource/openbao-plugin-secrets-nats/pkg/stm"
 )
@@ -21,6 +21,7 @@ type IssueUserStorage struct {
 	Operator      string              `json:"operator"`
 	Account       string              `json:"account"`
 	User          string              `json:"user"`
+	Algorithm     string              `json:"algorithm,omitempty"`
 	UseSigningKey string              `json:"useSigningKey"`
 	Claims        v1alpha1.UserClaims `json:"claims"`
 	CredsTTL      int64               `json:"credsTTL"`
@@ -34,6 +35,8 @@ type IssueUserParameters struct {
 	Operator      string              `json:"operator"`
 	Account       string              `json:"account"`
 	User          string              `json:"user"`
+	Algorithm     string              `json:"algorithm,omitempty"`
+	ImportSeed    string              `json:"importSeed,omitempty"`
 	UseSigningKey string              `json:"useSigningKey,omitempty"`
 	Claims        v1alpha1.UserClaims `json:"claims,omitempty"`
 	CredsTTL      int64               `json:"credsTTL,omitempty"`
@@ -44,6 +47,8 @@ func issueUserParams(data *framework.FieldData) (IssueUserParameters, error) {
 		Operator:      get[string](data, "operator"),
 		Account:       get[string](data, "account"),
 		User:          get[string](data, "user"),
+		Algorithm:     get[string](data, "algorithm"),
+		ImportSeed:    get[string](data, "importSeed"),
 		UseSigningKey: get[string](data, "useSigningKey"),
 		CredsTTL:      int64(get[int](data, "credsTTL")),
 	}
@@ -55,6 +60,7 @@ type IssueUserData struct {
 	Operator      string              `json:"operator"`
 	Account       string              `json:"account"`
 	User          string              `json:"user"`
+	Algorithm     string              `json:"algorithm"`
 	UseSigningKey string              `json:"useSigningKey"`
 	Claims        v1alpha1.UserClaims `json:"claims"`
 	CredsTTL      int64               `json:"credsTTL"`
@@ -88,6 +94,16 @@ func pathUserIssue(b *NatsBackend) []*framework.Path {
 				"user": {
 					Type:        framework.TypeString,
 					Description: "user identifier",
+					Required:    false,
+				},
+				"algorithm": {
+					Type:        framework.TypeString,
+					Description: "Key algorithm: ed25519, mldsa44, mldsa65 or mldsa87. Required on create, cannot be changed.",
+					Required:    false,
+				},
+				"importSeed": {
+					Type:        framework.TypeString,
+					Description: "User seed to import instead of generating a key. Only on create; on update it must match the stored key.",
 					Required:    false,
 				},
 				"useSigningKey": {
@@ -160,12 +176,9 @@ func (b *NatsBackend) pathAddUserIssue(ctx context.Context, req *logical.Request
 	}
 	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
 
-	warnings, err := addUserIssue(ctx, req.Storage, params)
+	err = addUserIssue(ctx, req.Storage, params)
 	if err != nil {
-		return logical.ErrorResponse(AddingIssueFailedError), nil
-	}
-	if len(warnings) > 0 {
-		return &logical.Response{Warnings: warnings}, nil
+		return logical.ErrorResponse(fmt.Sprintf("%s: %s", AddingIssueFailedError, err.Error())), nil
 	}
 	return nil, nil
 }
@@ -232,33 +245,21 @@ func (b *NatsBackend) pathDeleteUserIssue(ctx context.Context, req *logical.Requ
 	return nil, nil
 }
 
-func addUserIssue(ctx context.Context, storage logical.Storage, params IssueUserParameters) ([]string, error) {
+func addUserIssue(ctx context.Context, storage logical.Storage, params IssueUserParameters) error {
 	log.Info().
 		Str("operator", params.Operator).Str("account", params.Account).Str("user", params.User).
 		Msgf("issue user")
 
-	var warnings []string
-	if params.UseSigningKey != "" {
-		account, err := readAccountIssue(ctx, storage, IssueAccountParameters{Operator: params.Operator, Account: params.Account})
-		if err != nil {
-			return nil, err
-		}
-		if account == nil {
-			warnings = append(warnings, deprecatedUserBeforeAccount)
-		} else if !slices.Contains(account.Claims.SigningKeys, params.UseSigningKey) {
-			return nil, fmt.Errorf("account signing key %s does not exist", params.UseSigningKey)
-		}
-	}
-
 	// store issue
 	issue, err := storeUserIssue(ctx, storage, params)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	return warnings, refreshUser(ctx, storage, issue)
+	return refreshUser(ctx, storage, issue)
 }
 
+// refreshUser creates the user's nkey when missing and re-pushes accounts for the push user.
 func refreshUser(ctx context.Context, storage logical.Storage, issue *IssueUserStorage) error {
 	// create nkey and signing nkeys
 	err := issueUserNKeys(ctx, storage, *issue)
@@ -385,45 +386,140 @@ func storeUserIssueUpdate(ctx context.Context, storage logical.Storage, issue *I
 }
 
 func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUserParameters) (*IssueUserStorage, error) {
+	account, err := readAccountIssue(ctx, storage, IssueAccountParameters{
+		Operator: params.Operator,
+		Account:  params.Account,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if account == nil {
+		return nil, fmt.Errorf("account %s does not exist", params.Account)
+	}
+
 	path := getUserIssuePath(params.Operator, params.Account, params.User)
 
 	issue, err := getFromStorage[IssueUserStorage](ctx, storage, path)
 	if err != nil {
 		return nil, err
 	}
-	if issue == nil {
+	exists := issue != nil
+	if !exists {
 		issue = &IssueUserStorage{}
+	}
+
+	algorithm, err := resolveAlgorithm(params.Algorithm, issue.Algorithm, exists, "user")
+	if err != nil {
+		return nil, err
+	}
+	signer := account.Algorithm
+	if params.UseSigningKey != "" {
+		sk, ok := common.FindSigningKey(account.Claims.SigningKeys, params.UseSigningKey)
+		if !ok {
+			return nil, fmt.Errorf("account signing key %s does not exist", params.UseSigningKey)
+		}
+		signer = sk.Algorithm
+	}
+	err = checkSigner(signer, "account", algorithm, "user", nil)
+	if err != nil {
+		return nil, err
+	}
+	err = checkStoredKey(ctx, storage, getUserNkeyPath(params.Operator, params.Account, params.User), algorithm)
+	if err != nil {
+		return nil, err
+	}
+	imported, err := userImport(ctx, storage, params, algorithm)
+	if err != nil {
+		return nil, err
 	}
 
 	issue.Claims = params.Claims
 	issue.Operator = params.Operator
 	issue.Account = params.Account
 	issue.User = params.User
+	issue.Algorithm = algorithm
 	issue.UseSigningKey = params.UseSigningKey
 	issue.CredsTTL = params.CredsTTL
-	err = storeInStorage(ctx, storage, path, issue)
+	keyPath := getUserNkeyPath(params.Operator, params.Account, params.User)
+	err = storeIssueWithKey(ctx, storage, path, issue, keyPath, imported)
 	if err != nil {
 		return nil, err
 	}
 	return issue, nil
 }
 
-func issueUserNKeys(ctx context.Context, storage logical.Storage, issue IssueUserStorage) error {
-	// issue user nkey
-	p := NkeyParameters{
-		Operator: issue.Operator,
-		Account:  issue.Account,
-		User:     issue.User,
+// userImport checks params.ImportSeed and returns the key to store when the user has none yet.
+func userImport(ctx context.Context, storage logical.Storage, params IssueUserParameters, algorithm string) (*NKeyStorage, error) {
+	if params.ImportSeed == "" {
+		return nil, nil
 	}
-	stored, err := readUserNkey(ctx, storage, p)
+	kp, err := parseImportSeed(params.ImportSeed, nkeys.PrefixByteUser, algorithm)
+	if err != nil {
+		return nil, err
+	}
+	defer kp.Wipe()
+
+	stored, err := readUserNkey(ctx, storage, NkeyParameters{
+		Operator: params.Operator,
+		Account:  params.Account,
+		User:     params.User,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if stored != nil {
+		return nil, checkImportedSeed(kp, stored, "user")
+	}
+
+	id, err := kp.ID()
+	if err != nil {
+		return nil, err
+	}
+	// include users left from deleted accounts, which come back when the account is recreated
+	accounts, err := listNames(ctx, storage, getAccountIssuePath(params.Operator, ""))
+	if err != nil {
+		return nil, err
+	}
+	for _, account := range accounts {
+		users, err := listUserIssues(ctx, storage, IssueUserParameters{
+			Operator: params.Operator,
+			Account:  account,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, user := range users {
+			nkey, err := readUserNkey(ctx, storage, NkeyParameters{
+				Operator: params.Operator,
+				Account:  account,
+				User:     user,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if nkey == nil {
+				continue
+			}
+			other, err := keyIDFromSeed(nkey.Seed)
+			if err != nil {
+				return nil, err
+			}
+			if other == id {
+				return nil, fmt.Errorf("importSeed is already the key of user %s in account %s", user, account)
+			}
+		}
+	}
+	seed, err := kp.Seed()
+	if err != nil {
+		return nil, err
+	}
+	return &NKeyStorage{Seed: seed}, nil
+}
+
+func issueUserNKeys(ctx context.Context, storage logical.Storage, issue IssueUserStorage) error {
+	_, err := addUserNkey(ctx, storage, issue.Operator, issue.Account, issue.User, issue.Algorithm)
 	if err != nil {
 		return err
-	}
-	if stored == nil {
-		err := addUserNkey(ctx, storage, p)
-		if err != nil {
-			return err
-		}
 	}
 	log.Info().
 		Str("operator", issue.Operator).Str("account", issue.Account).Str("user", issue.User).
@@ -440,8 +536,6 @@ func issueUserCreds(ctx context.Context, storage logical.Storage, params IssueUs
 		return nil, fmt.Errorf("issue not found")
 	}
 
-	// use either operator nkey or signing nkey
-	// to sign jwt and add issuer claim
 	useSigningKey := issue.UseSigningKey
 	var seed []byte
 	accountNkey, err := readAccountNkey(ctx, storage, NkeyParameters{
@@ -449,21 +543,13 @@ func issueUserCreds(ctx context.Context, storage logical.Storage, params IssueUs
 		Account:  issue.Account,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("could not read operator nkey: %s", err)
+		return nil, fmt.Errorf("could not read account nkey: %s", err)
 	}
 	if accountNkey == nil {
 		log.Warn().
 			Str("operator", issue.Operator).Str("account", issue.Account).Str("user", issue.User).
 			Msgf("account nkey does not exist: %s - Cannot create jwt.", issue.Account)
 		return nil, fmt.Errorf("account nkey does not exist: %s - Cannot create jwt.", issue.Account)
-	}
-	accountKeyPair, err := nkeys.FromSeed(accountNkey.Seed)
-	if err != nil {
-		return nil, err
-	}
-	accountPublicKey, err := accountKeyPair.PublicKey()
-	if err != nil {
-		return nil, err
 	}
 	if useSigningKey == "" {
 		seed = accountNkey.Seed
@@ -488,9 +574,25 @@ func issueUserCreds(ctx context.Context, storage logical.Storage, params IssueUs
 	if err != nil {
 		return nil, err
 	}
+	defer signingKeyPair.Wipe()
 	signingPublicKey, err := signingKeyPair.PublicKey()
 	if err != nil {
 		return nil, err
+	}
+	signingID, err := signingKeyPair.ID()
+	if err != nil {
+		return nil, err
+	}
+	accountID := accountNkey.AccountID
+	if accountID == "" && useSigningKey == "" {
+		// the signer is the account key, so its ID is the account's
+		accountID = signingID
+	}
+	if accountID == "" {
+		accountID, err = keyIDFromSeed(accountNkey.Seed)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// receive user nkey puplic key
@@ -510,6 +612,7 @@ func issueUserCreds(ctx context.Context, storage logical.Storage, params IssueUs
 	if err != nil {
 		return nil, err
 	}
+	defer userKeyPair.Wipe()
 	userPublicKey, err := userKeyPair.PublicKey()
 	if err != nil {
 		return nil, err
@@ -519,12 +622,13 @@ func issueUserCreds(ctx context.Context, storage logical.Storage, params IssueUs
 		return nil, err
 	}
 
-	if useSigningKey != "" {
-		issue.Claims.IssuerAccount = accountPublicKey
+	// servers look the account up by issuer_account whenever the signer is not the account ID's own key
+	if signingID != accountID {
+		issue.Claims.IssuerAccount = accountID
 	}
 
+	// a post-quantum public key subject becomes its ID on encode
 	issue.Claims.ClaimsData.Subject = userPublicKey
-	issue.Claims.ClaimsData.Issuer = signingPublicKey
 
 	if issue.CredsTTL > 0 {
 		issue.Claims.ClaimsData.Expires = time.Now().Add(time.Duration(issue.CredsTTL) * time.Second).Unix()
@@ -540,7 +644,7 @@ func issueUserCreds(ctx context.Context, storage logical.Storage, params IssueUs
 	}
 
 	// format creds
-	creds, err := jwt.FormatUserConfig(token, userSeed)
+	creds, err := jwt.FormatUserConfigWithKey(token, userSeed, signingPublicKey)
 	if err != nil {
 		return nil, fmt.Errorf("could not format user creds: %s", err)
 	}
@@ -560,6 +664,7 @@ func createResponseIssueUserData(issue *IssueUserStorage) (*logical.Response, er
 		Operator:      issue.Operator,
 		Account:       issue.Account,
 		User:          issue.User,
+		Algorithm:     storedAlgorithm(issue.Algorithm),
 		UseSigningKey: issue.UseSigningKey,
 		Claims:        issue.Claims,
 		CredsTTL:      issue.CredsTTL,

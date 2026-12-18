@@ -16,10 +16,9 @@ type OperatorClaims struct {
 
 // Operator represents JWT claims for an operator.
 type Operator struct {
-	// Slice of other operator NKey names that can be used to sign on behalf of the main
-	// operator identity.
+	// Signing keys that can be used to sign on behalf of the main operator identity.
 	// +kubebuilder:validation:Optional
-	SigningKeys []string `json:"signingKeys,omitempty"`
+	SigningKeys []common.SigningKey `json:"signingKeys,omitempty"`
 	// AccountServerURL is a partial URL like "https://host.domain.org:<port>/jwt/v1"
 	// tools will use the prefix and build queries by appending /accounts/<account_id>
 	// or /operator to the path provided. Note this assumes that the account server

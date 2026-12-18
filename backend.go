@@ -6,23 +6,20 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/helper/locksutil"
 	"github.com/openbao/openbao/sdk/v2/logical"
 )
 
-// natsBackend defines an object that
-// extends the Vault backend and stores the
-// target API's client.
+// NatsBackend is the NATS secrets engine.
 type NatsBackend struct {
 	*framework.Backend
-	lock   sync.RWMutex
-	client *NatsClient
-	locks  []*sync.Mutex
+	locks      []*sync.Mutex
+	importLock sync.Mutex
 }
 
+// Factory creates and sets up the backend.
 func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
 	b := backend()
 	if err := b.Setup(ctx, conf); err != nil {
@@ -31,9 +28,6 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 	return b, nil
 }
 
-// backend defines the target API backend
-// for Vault. It must include each path
-// and the secrets it will store.
 func backend() *NatsBackend {
 	var b = NatsBackend{
 		locks: locksutil.CreateGenericLocks[sync.Mutex](),
@@ -41,84 +35,26 @@ func backend() *NatsBackend {
 
 	b.Backend = &framework.Backend{
 		Help: strings.TrimSpace(backendHelp),
-		PathsSpecial: &logical.Paths{
-			LocalStorage: []string{},
-			SealWrapStorage: []string{
-				"config",
-				"role/*",
-			},
-		},
 		Paths: framework.PathAppend(
 			pathNkey(&b),
 			pathJWT(&b),
 			pathIssue(&b),
 			pathCreds(&b),
-			[]*framework.Path{},
 		),
-		BackendType:       logical.TypeLogical,
-		Invalidate:        b.invalidate,
-		WALRollbackMinAge: 30 * time.Second,
-		PeriodicFunc:      b.periodicFunc,
+		BackendType:    logical.TypeLogical,
+		PeriodicFunc:   b.periodicFunc,
+		InitializeFunc: b.initialize,
 	}
 
 	return &b
 }
 
-// backendHelp should contain help information for the backend
 const backendHelp = `
-The HashiCups secrets backend dynamically generates user tokens.
-After mounting this backend, credentials to manage HashiCups user tokens
-must be configured with the "config/" endpoints.
+The NATS secrets engine issues NKeys and JWTs for NATS operators, accounts
+and users, and creds files for users. Operators, accounts and users are
+configured through the issue/ paths; nkey/, jwt/ and creds/ are read-only.
+Account JWTs can be pushed to a NATS account server.
 `
-
-// reset clears any client configuration for a new
-// backend to be configured
-func (b *NatsBackend) reset() {
-	b.lock.Lock()
-	defer b.lock.Unlock()
-	b.client = nil
-}
-
-// invalidate clears an existing client configuration in
-// the backend
-func (b *NatsBackend) invalidate(ctx context.Context, key string) {
-	if key == "config" {
-		b.reset()
-	}
-}
-
-// getClient locks the backend as it configures and creates a
-// a new client for the target API
-func (b *NatsBackend) getClient(ctx context.Context, s logical.Storage) (*NatsClient, error) {
-	b.lock.RLock()
-	unlockFunc := b.lock.RUnlock
-	defer func() { unlockFunc() }()
-
-	if b.client != nil {
-		return b.client, nil
-	}
-
-	b.lock.RUnlock()
-	b.lock.Lock()
-	unlockFunc = b.lock.Unlock
-	return b.client, nil
-}
-
-func (b *NatsBackend) put(ctx context.Context, s logical.Storage, path string, data interface{}) error {
-	b.lock.Lock()
-	defer b.lock.Unlock()
-
-	entry, err := logical.StorageEntryJSON(path, data)
-	if err != nil {
-		return fmt.Errorf("error creating storage entry: %w", err)
-	}
-
-	if err := s.Put(ctx, entry); err != nil {
-		return fmt.Errorf("error writing to backend: %w", err)
-	}
-
-	return nil
-}
 
 func getFromStorage[T any](ctx context.Context, s logical.Storage, path string) (*T, error) {
 	if path == "" {
@@ -307,15 +243,7 @@ func (b *NatsBackend) periodicRefreshAccountIssue(ctx context.Context, storage l
 	nkeyMissing := !issue.Status.Account.Nkey || nkey == nil
 
 	if jwtMissing || nkeyMissing || anyExpiredRevocations(issue) {
-		return refreshAccount(ctx, storage, issue)
+		return refreshAccount(ctx, storage, issue, false)
 	}
 	return nil
-}
-
-const deprecatedUserBeforeAccount = "creating a user before its account is deprecated and will be rejected in a future release"
-
-func deprecatedWrite() *logical.Response {
-	resp := &logical.Response{}
-	resp.AddWarning("writing and deleting nkey/ and jwt/ paths is deprecated, they will become read-only; keys and JWTs are managed through issue/ paths")
-	return resp
 }

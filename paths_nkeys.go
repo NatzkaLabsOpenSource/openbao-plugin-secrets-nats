@@ -2,7 +2,6 @@ package natsbackend
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 
 	"github.com/NatzkaLabsOpenSource/openbao-plugin-secrets-nats/pkg/stm"
@@ -13,9 +12,11 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// NkeySorage represents a Nkey stored in the backend
+// NKeyStorage represents an nkey stored in the backend.
 type NKeyStorage struct {
 	Seed []byte `json:"seed,omitempty"`
+	// AccountID is set on an account key that is not its account's own ID, as for an imported rotated account.
+	AccountID string `json:"accountId,omitempty"`
 }
 
 // NkeyParameters represents the parameters for a Nkey operation
@@ -24,7 +25,6 @@ type NkeyParameters struct {
 	Account  string `json:"account,omitempty"`
 	Signing  string `json:"signing,omitempty"`
 	User     string `json:"user,omitempty"`
-	Seed     string `json:"seed,omitempty"`
 }
 
 func nkeyParams(data *framework.FieldData) NkeyParameters {
@@ -33,12 +33,13 @@ func nkeyParams(data *framework.FieldData) NkeyParameters {
 		Account:  get[string](data, "account"),
 		Signing:  get[string](data, "signing"),
 		User:     get[string](data, "user"),
-		Seed:     get[string](data, "seed"),
 	}
 }
 
 // NkeyData represents the the data returned by a Nkey operation
 type NkeyData struct {
+	Algorithm  string `json:"algorithm,omitempty"`
+	ID         string `json:"id,omitempty"`
 	PublicKey  string `json:"publicKey,omitempty"`
 	PrivateKey string `json:"privateKey,omitempty"`
 	Seed       string `json:"seed,omitempty"`
@@ -56,47 +57,6 @@ func pathNkey(b *NatsBackend) []*framework.Path {
 	return paths
 }
 
-// createSeed creates a new Nkey seed
-func createSeed(prefix nkeys.PrefixByte) ([]byte, error) {
-
-	// create operator keypair
-	keypair, err := nkeys.CreatePair(prefix)
-	if err != nil {
-		return nil, err
-	}
-
-	// store seed
-	seed, err := keypair.Seed()
-	if err != nil {
-		return nil, err
-	}
-	return seed, nil
-}
-
-func validateSeed(seed []byte, kind string) error {
-	var expected nkeys.PrefixByte
-	switch kind {
-	case "operator":
-		expected = nkeys.PrefixByteOperator
-	case "account":
-		expected = nkeys.PrefixByteAccount
-	case "user":
-		expected = nkeys.PrefixByteUser
-	default:
-		expected = nkeys.PrefixByteUnknown
-	}
-	prefix, _, err := nkeys.DecodeSeed(seed)
-	if err != nil {
-		return err
-	}
-
-	if prefix != expected {
-		return fmt.Errorf("wrong seed type")
-	}
-
-	return nil
-}
-
 func readNkey(ctx context.Context, storage logical.Storage, path string) (*NKeyStorage, error) {
 	return getFromStorage[NKeyStorage](ctx, storage, path)
 }
@@ -112,7 +72,14 @@ func toNkeyData(nkey *NKeyStorage) (*NkeyData, error) {
 		return nil, err
 	}
 
+	defer keypair.Wipe()
+
 	pub, err := keypair.PublicKey()
+	if err != nil {
+		return nil, err
+	}
+
+	id, err := keypair.ID()
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +91,8 @@ func toNkeyData(nkey *NKeyStorage) (*NkeyData, error) {
 
 	// create response
 	d := &NkeyData{
+		Algorithm:  algorithmName(keypair.Algorithm()),
+		ID:         id,
 		Seed:       string(nkey.Seed),
 		PublicKey:  pub,
 		PrivateKey: string(private),
@@ -150,41 +119,32 @@ func createResponseNkeyData(nkey *NKeyStorage) (*logical.Response, error) {
 	return resp, nil
 }
 
-func addNkey(ctx context.Context, storage logical.Storage, path string, prefix nkeys.PrefixByte, params NkeyParameters, kind string) error {
-	nkey, err := getFromStorage[NKeyStorage](ctx, storage, path)
+// addNkey stores a new key of algorithm unless a key is already stored at path.
+func addNkey(ctx context.Context, storage logical.Storage, path string, prefix nkeys.PrefixByte, algorithm string) (bool, error) {
+	stored, err := getFromStorage[NKeyStorage](ctx, storage, path)
+	if err != nil || stored != nil {
+		return false, err
+	}
+
+	log.Info().Msg("nkey does not exist. creating new one")
+	seed, err := createSeed(prefix, algorithm)
 	if err != nil {
-		return err
+		return false, err
 	}
+	return true, storeInStorage(ctx, storage, path, &NKeyStorage{Seed: seed})
+}
 
-	if nkey == nil {
-		nkey = &NKeyStorage{}
-	}
-	if params.Seed != "" {
-		nkey.Seed = []byte(params.Seed)
-	}
-
-	// when no seed is given, generate a new one
-	if nkey.Seed == nil {
-		log.Info().Msg("nkey does not exist. creating new one")
-		nkey.Seed, err = createSeed(prefix)
-		if err != nil {
-			return err
+// storeIssueWithKey stores an issue together with the key imported for it.
+func storeIssueWithKey[T any](ctx context.Context, storage logical.Storage, path string, issue *T, keyPath string, imported *NKeyStorage) error {
+	return logical.WithTransaction(ctx, storage, func(s logical.Storage) error {
+		// without transactions, a key without its issue is recoverable, an issue without its imported key is not
+		if imported != nil {
+			if err := storeInStorage(ctx, s, keyPath, imported); err != nil {
+				return err
+			}
 		}
-	} else {
-		// when a seed is given, validate it
-		err = validateSeed(nkey.Seed, kind)
-		if err != nil {
-			return err
-		}
-	}
-
-	// store the nkey
-	err = storeInStorage(ctx, storage, path, nkey)
-	if err != nil {
-		return err
-	}
-
-	return nil
+		return storeInStorage(ctx, s, path, issue)
+	})
 }
 
 func listNkeys(ctx context.Context, storage logical.Storage, path string) ([]string, error) {

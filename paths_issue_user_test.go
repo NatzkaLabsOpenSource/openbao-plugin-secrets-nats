@@ -31,7 +31,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -41,7 +41,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1/account/ac1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -89,7 +89,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -99,7 +99,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1/account/ac1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -107,7 +107,7 @@ func TestCRUDUserIssue(t *testing.T) {
 		//////////////////////////
 		// That will be requested
 		//////////////////////////
-		stm.StructToMap(&IssueUserParameters{}, &request)
+		stm.StructToMap(&IssueUserParameters{Algorithm: AlgorithmEd25519}, &request)
 
 		//////////////////////////
 		// That will be expected
@@ -116,6 +116,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operator:      "op1",
 			Account:       "ac1",
 			User:          "us1",
+			Algorithm:     AlgorithmEd25519,
 			UseSigningKey: "",
 			Claims:        userv1.UserClaims{},
 			Status: IssueUserStatus{
@@ -134,7 +135,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      path,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -181,9 +182,10 @@ func TestCRUDUserIssue(t *testing.T) {
 		// That will be expected
 		//////////////////////////
 		expected = IssueUserData{
-			Operator: "op1",
-			Account:  "ac1",
-			User:     "us1",
+			Operator:  "op1",
+			Account:   "ac1",
+			User:      "us1",
+			Algorithm: AlgorithmEd25519,
 			Claims: userv1.UserClaims{
 				User: userv1.User{
 					UserPermissionLimits: userv1.UserPermissionLimits{
@@ -278,7 +280,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      path,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -319,7 +321,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -329,7 +331,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1/account/ac1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -337,7 +339,7 @@ func TestCRUDUserIssue(t *testing.T) {
 		//////////////////////////
 		// That will be requested
 		//////////////////////////
-		stm.StructToMap(&IssueUserParameters{}, &request)
+		stm.StructToMap(&IssueUserParameters{Algorithm: AlgorithmEd25519}, &request)
 
 		/////////////////////////////
 		// create the issue only
@@ -347,7 +349,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      path,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -474,7 +476,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -484,7 +486,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1/account/" + DefaultSysAccountName,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -492,7 +494,7 @@ func TestCRUDUserIssue(t *testing.T) {
 		//////////////////////////
 		// That will be requested
 		//////////////////////////
-		stm.StructToMap(&IssueUserParameters{}, &request)
+		stm.StructToMap(&IssueUserParameters{Algorithm: AlgorithmEd25519}, &request)
 
 		/////////////////////////////
 		// create the issue only
@@ -502,7 +504,7 @@ func TestCRUDUserIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      issueUserPath,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -611,7 +613,7 @@ func TestWithUserRandomizedOrder(t *testing.T) {
 				Operation: logical.CreateOperation,
 				Path:      "issue/operator/" + operatorName,
 				Storage:   reqStorage,
-				Data:      map[string]interface{}{},
+				Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 			},
 		},
 		{
@@ -620,7 +622,7 @@ func TestWithUserRandomizedOrder(t *testing.T) {
 				Operation: logical.CreateOperation,
 				Path:      "issue/operator/" + operatorName + "/account/" + DefaultSysAccountName,
 				Storage:   reqStorage,
-				Data:      map[string]interface{}{},
+				Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 			},
 		},
 		{
@@ -629,7 +631,7 @@ func TestWithUserRandomizedOrder(t *testing.T) {
 				Operation: logical.CreateOperation,
 				Path:      "issue/operator/" + operatorName + "/account/" + DefaultSysAccountName + "/user/" + DefaultPushUser,
 				Storage:   reqStorage,
-				Data:      map[string]interface{}{},
+				Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 			},
 		},
 		{
@@ -638,7 +640,7 @@ func TestWithUserRandomizedOrder(t *testing.T) {
 				Operation: logical.CreateOperation,
 				Path:      "issue/operator/" + operatorName + "/account/" + accountName,
 				Storage:   reqStorage,
-				Data:      map[string]interface{}{},
+				Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 			},
 		},
 		{
@@ -647,7 +649,7 @@ func TestWithUserRandomizedOrder(t *testing.T) {
 				Operation: logical.CreateOperation,
 				Path:      "issue/operator/" + operatorName + "/account/" + accountName + "/user/" + userName,
 				Storage:   reqStorage,
-				Data:      map[string]interface{}{},
+				Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 			},
 		},
 	}
@@ -843,7 +845,7 @@ func Test_EverythingBeforeUser(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -852,7 +854,7 @@ func Test_EverythingBeforeUser(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1/account/ac1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -861,6 +863,7 @@ func Test_EverythingBeforeUser(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1/account/ac1/user/us1",
 			Storage:   reqStorage,
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -894,14 +897,25 @@ func Test_EverythingBeforeUser(t *testing.T) {
 func TestDeleteUserWithoutAccountSigner(t *testing.T) {
 	b, s := getTestBackend(t)
 	do := func(op logical.Operation, path string) *logical.Response {
-		resp, err := b.HandleRequest(context.Background(), &logical.Request{Operation: op, Path: path, Storage: s})
+		resp, err := b.HandleRequest(context.Background(), &logical.Request{
+			Operation: op,
+			Path:      path,
+			Storage:   s,
+			Data:      alg(AlgorithmEd25519),
+		})
 		require.NoError(t, err)
 		return resp
 	}
 
-	do(logical.UpdateOperation, "issue/operator/op1")
-	do(logical.UpdateOperation, "issue/operator/op1/account/acc1")
-	do(logical.UpdateOperation, "issue/operator/op1/account/acc1/user/u1")
+	paths := []string{
+		"issue/operator/op1",
+		"issue/operator/op1/account/acc1",
+		"issue/operator/op1/account/acc1/user/u1",
+	}
+	for _, path := range paths {
+		resp := do(logical.UpdateOperation, path)
+		require.False(t, resp != nil && resp.IsError(), "%v", resp)
+	}
 	do(logical.DeleteOperation, "issue/operator/op1")
 
 	resp := do(logical.DeleteOperation, "issue/operator/op1/account/acc1/user/u1")

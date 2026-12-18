@@ -30,7 +30,7 @@ func TestCRUDUserCreds(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -40,7 +40,7 @@ func TestCRUDUserCreds(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1/account/ac1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -50,7 +50,7 @@ func TestCRUDUserCreds(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1/account/ac1/user/u1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -86,7 +86,7 @@ func TestCRUDUserCreds(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -96,7 +96,7 @@ func TestCRUDUserCreds(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      "issue/operator/op1/account/ac1",
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())

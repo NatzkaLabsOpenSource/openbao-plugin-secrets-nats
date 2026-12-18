@@ -2,11 +2,8 @@ package natsbackend
 
 import (
 	"context"
-	"fmt"
 
-	"github.com/nats-io/jwt/v2"
 	"github.com/openbao/openbao/sdk/v2/framework"
-	"github.com/openbao/openbao/sdk/v2/helper/locksutil"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/rs/zerolog/log"
 )
@@ -26,31 +23,14 @@ func pathAccountJWT(b *NatsBackend) []*framework.Path {
 					Description: "account identifier",
 					Required:    false,
 				},
-				"jwt": {
-					Type:        framework.TypeString,
-					Description: "Account JWT to import.",
-					Required:    false,
-				},
 			},
 			Operations: map[logical.Operation]framework.OperationHandler{
-				logical.CreateOperation: &framework.PathOperation{
-					Callback:   b.pathAddAccountJWT,
-					Deprecated: true,
-				},
-				logical.UpdateOperation: &framework.PathOperation{
-					Callback:   b.pathAddAccountJWT,
-					Deprecated: true,
-				},
 				logical.ReadOperation: &framework.PathOperation{
 					Callback: b.pathReadAccountJWT,
 				},
-				logical.DeleteOperation: &framework.PathOperation{
-					Callback:   b.pathDeleteAccountJWT,
-					Deprecated: true,
-				},
 			},
-			HelpSynopsis:    `Manages account JWT's.`,
-			HelpDescription: ``,
+			HelpSynopsis:    `Reads account JWTs.`,
+			HelpDescription: `Account JWTs are created through issue/operator/<operator>/account.`,
 		},
 		{
 			Pattern: "jwt/operator/" + framework.GenericNameRegex("operator") + "/account/?$",
@@ -70,22 +50,6 @@ func pathAccountJWT(b *NatsBackend) []*framework.Path {
 			HelpDescription: ``,
 		},
 	}
-}
-
-func (b *NatsBackend) pathAddAccountJWT(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
-	err := data.Validate()
-	if err != nil {
-		return logical.ErrorResponse(InvalidParametersError), logical.ErrInvalidRequest
-	}
-
-	params := jwtParams(data)
-	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-
-	err = addAccountJWT(ctx, req.Storage, params)
-	if err != nil {
-		return logical.ErrorResponse(AddingJWTFailedError), nil
-	}
-	return deprecatedWrite(), nil
 }
 
 func (b *NatsBackend) pathReadAccountJWT(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
@@ -124,23 +88,6 @@ func (b *NatsBackend) pathListAccountJWT(ctx context.Context, req *logical.Reque
 	return logical.ListResponse(entries), nil
 }
 
-func (b *NatsBackend) pathDeleteAccountJWT(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
-	err := data.Validate()
-	if err != nil {
-		return logical.ErrorResponse(InvalidParametersError), logical.ErrInvalidRequest
-	}
-
-	params := jwtParams(data)
-	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-
-	// when a key is given, store it
-	err = deleteAccountJWT(ctx, req.Storage, params)
-	if err != nil {
-		return logical.ErrorResponse(DeleteJWTFailedError), nil
-	}
-	return deprecatedWrite(), nil
-}
-
 func readAccountJWT(ctx context.Context, storage logical.Storage, params JWTParameters) (*JWTStorage, error) {
 	path := getAccountJWTPath(params.Operator, params.Account)
 	return readJWT(ctx, storage, path)
@@ -156,35 +103,7 @@ func addAccountJWT(ctx context.Context, storage logical.Storage, params JWTParam
 		Str("operator", params.Operator).Str("account", params.Account).
 		Msg("create/update account jwt")
 
-	if params.JWT == "" {
-		return fmt.Errorf("account JWT is required")
-	} else {
-		err := validateJWT[jwt.AccountClaims](params.JWT)
-		if err != nil {
-			return err
-		}
-	}
-
-	path := getAccountJWTPath(params.Operator, params.Account)
-	err := addJWT(ctx, storage, path, params)
-	if err != nil {
-		return err
-	}
-
-	iParams := IssueAccountParameters{
-		Operator: params.Operator,
-		Account:  params.Account,
-	}
-
-	issue, err := readAccountIssue(ctx, storage, iParams)
-	if err != nil {
-		return err
-	}
-	if issue == nil {
-		//ignore error, try to create issue
-		addAccountIssue(ctx, storage, iParams)
-	}
-	return nil
+	return addJWT(ctx, storage, getAccountJWTPath(params.Operator, params.Account), params)
 }
 
 func listAccountJWTs(ctx context.Context, storage logical.Storage, params JWTParameters) ([]string, error) {

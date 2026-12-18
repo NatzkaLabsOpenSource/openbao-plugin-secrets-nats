@@ -6,9 +6,11 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/NatzkaLabsOpenSource/openbao-plugin-secrets-nats/pkg/claims/common"
 	v1alpha1 "github.com/NatzkaLabsOpenSource/openbao-plugin-secrets-nats/pkg/claims/operator/v1alpha1"
 	"github.com/NatzkaLabsOpenSource/openbao-plugin-secrets-nats/pkg/stm"
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -63,14 +65,15 @@ func TestCRUDOperatorIssue(t *testing.T) {
 		//////////////////////////
 		// That will be requested
 		//////////////////////////
-		stm.StructToMap(&IssueOperatorParameters{}, &request)
+		stm.StructToMap(&IssueOperatorParameters{Algorithm: AlgorithmEd25519}, &request)
 
 		//////////////////////////
 		// That will be expected
 		//////////////////////////
 		expected = IssueOperatorData{
-			Operator: "op1",
-			Claims:   v1alpha1.OperatorClaims{},
+			Operator:  "op1",
+			Algorithm: AlgorithmEd25519,
+			Claims:    v1alpha1.OperatorClaims{},
 			Status: IssueOperatorStatus{
 				Operator: IssueStatus{
 					Nkey: true,
@@ -132,7 +135,8 @@ func TestCRUDOperatorIssue(t *testing.T) {
 		// That will be expected
 		//////////////////////////
 		expected = IssueOperatorData{
-			Operator: "op1",
+			Operator:  "op1",
+			Algorithm: AlgorithmEd25519,
 			Claims: v1alpha1.OperatorClaims{
 				Operator: v1alpha1.Operator{
 					AccountServerURL: "http://localhost:9090",
@@ -228,7 +232,7 @@ func TestCRUDOperatorIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      path,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -264,7 +268,7 @@ func TestCRUDOperatorIssue(t *testing.T) {
 				Operation: logical.CreateOperation,
 				Path:      path,
 				Storage:   reqStorage,
-				Data:      map[string]interface{}{},
+				Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 			})
 			assert.NoError(t, err)
 			assert.False(t, resp.IsError())
@@ -315,13 +319,10 @@ func TestCRUDOperatorIssue(t *testing.T) {
 			Path:      path,
 			Storage:   reqStorage,
 			Data: map[string]interface{}{
+				"algorithm": AlgorithmEd25519,
 				"claims": map[string]interface{}{
 					"operator": map[string]interface{}{
-						"signingKeys": []interface{}{
-							"key1",
-							"key2",
-							"key3",
-						},
+						"signingKeys": signingKeys("key1", "key2", "key3"),
 					},
 				},
 			},
@@ -343,7 +344,7 @@ func TestCRUDOperatorIssue(t *testing.T) {
 		seed := resp.Data["seed"].(string)
 		seedBytes := []byte(seed)
 		assert.NoError(t, err)
-		assert.NoError(t, validateSeed(seedBytes, "operator"))
+		assert.NoError(t, validSeed(seedBytes, nkeys.PrefixByteOperator))
 
 		// read a signing key
 		resp, err = b.HandleRequest(context.Background(), &logical.Request{
@@ -357,7 +358,7 @@ func TestCRUDOperatorIssue(t *testing.T) {
 		seed = resp.Data["seed"].(string)
 		seedBytes = []byte(seed)
 		assert.NoError(t, err)
-		assert.NoError(t, validateSeed(seedBytes, "operator"))
+		assert.NoError(t, validSeed(seedBytes, nkeys.PrefixByteOperator))
 
 		// read the jwt
 		resp, err = b.HandleRequest(context.Background(), &logical.Request{
@@ -368,7 +369,8 @@ func TestCRUDOperatorIssue(t *testing.T) {
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
 		assert.True(t, resp.Data["jwt"].(string) != "")
-		assert.NoError(t, validateJWT[jwt.OperatorClaims](resp.Data["jwt"].(string)))
+		_, err = jwt.DecodeOperatorClaims(resp.Data["jwt"].(string))
+		assert.NoError(t, err)
 
 		// then delete the key and read keys again
 		resp, err = b.HandleRequest(context.Background(), &logical.Request{
@@ -416,7 +418,7 @@ func TestCRUDOperatorIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      path,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -439,11 +441,7 @@ func TestCRUDOperatorIssue(t *testing.T) {
 			Data: map[string]interface{}{
 				"claims": map[string]interface{}{
 					"operator": map[string]interface{}{
-						"signingKeys": []interface{}{
-							"key1",
-							"key2",
-							"key3",
-						},
+						"signingKeys": signingKeys("key1", "key2", "key3"),
 					},
 				},
 			},
@@ -463,7 +461,7 @@ func TestCRUDOperatorIssue(t *testing.T) {
 		seed := resp.Data["seed"].(string)
 		seedBytes := []byte(seed)
 		assert.NoError(t, err)
-		assert.NoError(t, validateSeed(seedBytes, "operator"))
+		assert.NoError(t, validSeed(seedBytes, nkeys.PrefixByteOperator))
 
 		// list the signing keys
 		resp, err = b.HandleRequest(context.Background(), &logical.Request{
@@ -483,11 +481,7 @@ func TestCRUDOperatorIssue(t *testing.T) {
 			Data: map[string]interface{}{
 				"claims": map[string]interface{}{
 					"operator": map[string]interface{}{
-						"signingKeys": []interface{}{
-							"key2",
-							"key3",
-							"key4",
-						},
+						"signingKeys": signingKeys("key2", "key3", "key4"),
 					},
 				},
 			},
@@ -515,7 +509,7 @@ func TestCRUDOperatorIssue(t *testing.T) {
 			Operation: logical.CreateOperation,
 			Path:      path,
 			Storage:   reqStorage,
-			Data:      map[string]interface{}{},
+			Data:      map[string]interface{}{"algorithm": AlgorithmEd25519},
 		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
@@ -581,6 +575,7 @@ func TestOperatorIssueTLSFields(t *testing.T) {
 		Path:      path,
 		Storage:   reqStorage,
 		Data: map[string]interface{}{
+			"algorithm":     AlgorithmEd25519,
 			"tlsCaCert":     "ca-pem",
 			"tlsClientCert": "client-cert-pem",
 			"tlsClientKey":  "client-key-pem",
@@ -618,19 +613,25 @@ func TestSystemAccountKeptOnOperatorWrite(t *testing.T) {
 		require.False(t, resp != nil && resp.IsError(), "%v", resp)
 	}
 
-	do("issue/operator/op1", map[string]interface{}{"createSystemAccount": true})
-	do("issue/operator/op1/account/sys", map[string]interface{}{
-		"claims": map[string]interface{}{"account": map[string]interface{}{"signingKeys": []string{"ssk"}}},
-	})
-	do("issue/operator/op1/account/sys/user/mon", map[string]interface{}{"useSigningKey": "ssk"})
 	do("issue/operator/op1", map[string]interface{}{
 		"createSystemAccount": true,
-		"claims":              map[string]interface{}{"operator": map[string]interface{}{"signingKeys": []string{"opsk1"}}},
+		"algorithm":           AlgorithmEd25519,
+	})
+	do("issue/operator/op1/account/sys", map[string]interface{}{
+		"claims": accountClaimsWith(signingKeys("ssk")...),
+	})
+	do("issue/operator/op1/account/sys/user/mon", map[string]interface{}{
+		"algorithm":     AlgorithmEd25519,
+		"useSigningKey": "ssk",
+	})
+	do("issue/operator/op1", map[string]interface{}{
+		"createSystemAccount": true,
+		"claims":              operatorClaimsWith(signingKeys("opsk1")...),
 	})
 
 	sys, err := readAccountIssue(ctx, s, IssueAccountParameters{Operator: "op1", Account: DefaultSysAccountName})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"ssk"}, sys.Claims.SigningKeys)
+	assert.Equal(t, []common.SigningKey{{Name: "ssk", Algorithm: AlgorithmEd25519}}, sys.Claims.SigningKeys)
 
 	push, err := readUserIssue(ctx, s, IssueUserParameters{Operator: "op1", Account: DefaultSysAccountName, User: DefaultPushUser})
 	require.NoError(t, err)

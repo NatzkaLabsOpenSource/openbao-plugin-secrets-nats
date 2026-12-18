@@ -99,22 +99,6 @@ func convertLimits(in *Account, out *jwt.Account) {
 	}
 }
 
-func convertSigningKeyKind(kind string) jwt.ScopeType {
-	switch kind {
-	case "user":
-		return jwt.UserScopeType
-	}
-	return jwt.UserScopeType
-}
-
-func convertSigningKeys(in *Account, out *jwt.Account) {
-	if in.SigningKeys == nil {
-		return
-	}
-	out.SigningKeys = make(map[string]jwt.Scope, len(in.SigningKeys))
-	out.SigningKeys.Add(in.SigningKeys...)
-}
-
 func convertRevocations(in *Account, out *jwt.Account) {
 	if in.Revocations == nil {
 		return
@@ -201,7 +185,6 @@ func Convert(claims *AccountClaims) (*jwt.AccountClaims, error) {
 		return nil, err
 	}
 	convertLimits(&claims.Account, &nats.Account)
-	convertSigningKeys(&claims.Account, &nats.Account)
 	convertRevocations(&claims.Account, &nats.Account)
 	convertDefaultPermissions(&claims.Account, &nats.Account)
 	convertMappings(&claims.Account, &nats.Account)

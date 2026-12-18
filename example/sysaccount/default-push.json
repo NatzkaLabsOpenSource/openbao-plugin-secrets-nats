@@ -1,4 +1,5 @@
 {
+  "algorithm": "ed25519",
   "useSigningKey": "sask1",
   "claims": {
     "user": {

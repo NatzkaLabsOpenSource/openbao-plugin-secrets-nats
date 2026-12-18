@@ -2,11 +2,9 @@ package natsbackend
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/nats-io/nkeys"
 	"github.com/openbao/openbao/sdk/v2/framework"
-	"github.com/openbao/openbao/sdk/v2/helper/locksutil"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/rs/zerolog/log"
 )
@@ -26,31 +24,14 @@ func pathAccountNkey(b *NatsBackend) []*framework.Path {
 					Description: "account identifier",
 					Required:    false,
 				},
-				"seed": {
-					Type:        framework.TypeString,
-					Description: "Nkey seed",
-					Required:    false,
-				},
 			},
 			Operations: map[logical.Operation]framework.OperationHandler{
-				logical.CreateOperation: &framework.PathOperation{
-					Callback:   b.pathAddAccountNkey,
-					Deprecated: true,
-				},
-				logical.UpdateOperation: &framework.PathOperation{
-					Callback:   b.pathAddAccountNkey,
-					Deprecated: true,
-				},
 				logical.ReadOperation: &framework.PathOperation{
 					Callback: b.pathReadAccountNkey,
 				},
-				logical.DeleteOperation: &framework.PathOperation{
-					Callback:   b.pathDeleteAccountNkey,
-					Deprecated: true,
-				},
 			},
-			HelpSynopsis:    `Manages account Nkeys.`,
-			HelpDescription: `On create/update: If no account Nkey seed is passed, a corresponding Nkey is generated.`,
+			HelpSynopsis:    `Reads account Nkeys.`,
+			HelpDescription: `Account Nkeys are created through issue/operator/<operator>/account.`,
 		},
 		{
 			Pattern: "nkey/operator/" + framework.GenericNameRegex("operator") + "/account/?$",
@@ -70,22 +51,6 @@ func pathAccountNkey(b *NatsBackend) []*framework.Path {
 			HelpDescription: "pathRoleListHelpDescription",
 		},
 	}
-}
-
-func (b *NatsBackend) pathAddAccountNkey(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
-	err := data.Validate()
-	if err != nil {
-		return logical.ErrorResponse(InvalidParametersError), logical.ErrInvalidRequest
-	}
-
-	params := nkeyParams(data)
-	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-
-	err = addAccountNkey(ctx, req.Storage, params)
-	if err != nil {
-		return logical.ErrorResponse(fmt.Sprintf("%s: %s", AddingNkeyFailedError, err.Error())), nil
-	}
-	return deprecatedWrite(), nil
 }
 
 func (b *NatsBackend) pathReadAccountNkey(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
@@ -124,23 +89,6 @@ func (b *NatsBackend) pathListAccountNkeys(ctx context.Context, req *logical.Req
 	return logical.ListResponse(entries), nil
 }
 
-func (b *NatsBackend) pathDeleteAccountNkey(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
-	err := data.Validate()
-	if err != nil {
-		return logical.ErrorResponse(InvalidParametersError), logical.ErrInvalidRequest
-	}
-
-	params := nkeyParams(data)
-	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-
-	// when a key is given, store it
-	err = deleteAccountNkey(ctx, req.Storage, params)
-	if err != nil {
-		return logical.ErrorResponse(DeleteNkeyFailedError), nil
-	}
-	return deprecatedWrite(), nil
-}
-
 func readAccountNkey(ctx context.Context, storage logical.Storage, params NkeyParameters) (*NKeyStorage, error) {
 	path := getAccountNkeyPath(params.Operator, params.Account)
 	return readNkey(ctx, storage, path)
@@ -151,31 +99,13 @@ func deleteAccountNkey(ctx context.Context, storage logical.Storage, params Nkey
 	return deleteNkey(ctx, storage, path)
 }
 
-func addAccountNkey(ctx context.Context, storage logical.Storage, params NkeyParameters) error {
+func addAccountNkey(ctx context.Context, storage logical.Storage, operator string, account string, algorithm string) (bool, error) {
 	log.Info().
-		Str("operator", params.Operator).Str("account", params.Account).
-		Msg("create/update account nkey")
+		Str("operator", operator).Str("account", account).
+		Msg("create account nkey")
 
-	path := getAccountNkeyPath(params.Operator, params.Account)
-	err := addNkey(ctx, storage, path, nkeys.PrefixByteAccount, params, "account")
-	if err != nil {
-		return err
-	}
-
-	iParams := IssueAccountParameters{
-		Operator: params.Operator,
-		Account:  params.Account,
-	}
-
-	issue, err := readAccountIssue(ctx, storage, iParams)
-	if err != nil {
-		return err
-	}
-	if issue == nil {
-		//ignore error, try to create issue
-		addAccountIssue(ctx, storage, iParams)
-	}
-	return nil
+	path := getAccountNkeyPath(operator, account)
+	return addNkey(ctx, storage, path, nkeys.PrefixByteAccount, algorithm)
 }
 
 func listAccountNkeys(ctx context.Context, storage logical.Storage, params NkeyParameters) ([]string, error) {

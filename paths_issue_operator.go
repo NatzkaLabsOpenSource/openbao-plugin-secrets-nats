@@ -23,6 +23,7 @@ import (
 
 type IssueOperatorStorage struct {
 	Operator            string                    `json:"operator"`
+	Algorithm           string                    `json:"algorithm,omitempty"`
 	CreateSystemAccount bool                      `json:"createSystemAccount"`
 	SyncAccountServer   bool                      `json:"syncAccountServer"`
 	Claims              operatorv1.OperatorClaims `json:"claims"`
@@ -36,6 +37,8 @@ type IssueOperatorStorage struct {
 // +k8s:deepcopy-gen=true
 type IssueOperatorParameters struct {
 	Operator            string                    `json:"operator"`
+	Algorithm           string                    `json:"algorithm,omitempty"`
+	ImportSeed          string                    `json:"importSeed,omitempty"`
 	CreateSystemAccount bool                      `json:"createSystemAccount,omitempty"`
 	SyncAccountServer   bool                      `json:"syncAccountServer,omitempty"`
 	Claims              operatorv1.OperatorClaims `json:"claims,omitempty"`
@@ -48,6 +51,8 @@ type IssueOperatorParameters struct {
 func issueOperatorParams(data *framework.FieldData) (IssueOperatorParameters, error) {
 	params := IssueOperatorParameters{
 		Operator:            get[string](data, "operator"),
+		Algorithm:           get[string](data, "algorithm"),
+		ImportSeed:          get[string](data, "importSeed"),
 		CreateSystemAccount: get[bool](data, "createSystemAccount"),
 		SyncAccountServer:   get[bool](data, "syncAccountServer"),
 		TLSCACert:           get[string](data, "tlsCaCert"),
@@ -62,6 +67,7 @@ func issueOperatorParams(data *framework.FieldData) (IssueOperatorParameters, er
 // IssueOperatorData is the read response. tlsClientKey is write-only and never returned.
 type IssueOperatorData struct {
 	Operator            string                    `json:"operator"`
+	Algorithm           string                    `json:"algorithm"`
 	CreateSystemAccount bool                      `json:"createSystemAccount"`
 	SyncAccountServer   bool                      `json:"syncAccountServer"`
 	Claims              operatorv1.OperatorClaims `json:"claims"`
@@ -90,6 +96,16 @@ func pathOperatorIssue(b *NatsBackend) []*framework.Path {
 				"operator": {
 					Type:        framework.TypeString,
 					Description: "operator identifier",
+					Required:    false,
+				},
+				"algorithm": {
+					Type:        framework.TypeString,
+					Description: "Key algorithm: ed25519, mldsa44, mldsa65 or mldsa87. Required on create, cannot be changed.",
+					Required:    false,
+				},
+				"importSeed": {
+					Type:        framework.TypeString,
+					Description: "Operator seed to import instead of generating a key. Only on create; on update it must match the stored key.",
 					Required:    false,
 				},
 				"createSystemAccount": {
@@ -169,6 +185,10 @@ func (b *NatsBackend) pathAddOperatorIssue(ctx context.Context, req *logical.Req
 	if err != nil {
 		return logical.ErrorResponse(DecodeFailedError), logical.ErrInvalidRequest
 	}
+	if params.ImportSeed != "" {
+		b.importLock.Lock()
+		defer b.importLock.Unlock()
+	}
 	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
 
 	err = addOperatorIssue(ctx, req.Storage, params)
@@ -242,12 +262,12 @@ func addOperatorIssue(ctx context.Context, storage logical.Storage, params Issue
 		Msgf("issue operator")
 
 	// store issue
-	issue, err := storeOperatorIssue(ctx, storage, params)
+	issue, keyImported, err := storeOperatorIssue(ctx, storage, params)
 	if err != nil {
 		return err
 	}
 
-	err = refreshOperator(ctx, storage, issue)
+	err = refreshOperator(ctx, storage, issue, keyImported)
 	if err != nil {
 		return err
 	}
@@ -296,10 +316,11 @@ func refreshAccountResolvers(ctx context.Context, storage logical.Storage, issue
 	return nil
 }
 
-func refreshOperator(ctx context.Context, storage logical.Storage, issue *IssueOperatorStorage) error {
+// refreshOperator creates missing nkeys and re-signs the JWT; keyImported reports a key stored with the issue.
+func refreshOperator(ctx context.Context, storage logical.Storage, issue *IssueOperatorStorage, keyImported bool) error {
 
 	// create nkey and signing nkeys
-	err := issueOperatorNkeys(ctx, storage, *issue)
+	err := issueOperatorNkeys(ctx, storage, *issue, keyImported)
 	if err != nil {
 		return err
 	}
@@ -351,7 +372,7 @@ func deleteOperatorIssue(ctx context.Context, storage logical.Storage, params Is
 	}
 
 	// delete operator siginig nkeys
-	for _, signingKey := range issue.Claims.SigningKeys {
+	for _, signingKey := range common.SigningKeyNames(issue.Claims.SigningKeys) {
 		nkey := NkeyParameters{
 			Operator: issue.Operator,
 			Signing:  signingKey,
@@ -396,106 +417,225 @@ func deleteOperatorIssue(ctx context.Context, storage logical.Storage, params Is
 	return deleteFromStorage(ctx, storage, path)
 }
 
-func storeOperatorIssue(ctx context.Context, storage logical.Storage, params IssueOperatorParameters) (*IssueOperatorStorage, error) {
+func storeOperatorIssue(ctx context.Context, storage logical.Storage, params IssueOperatorParameters) (*IssueOperatorStorage, bool, error) {
 	path := getOperatorIssuePath(params.Operator)
 
 	issue, err := getFromStorage[IssueOperatorStorage](ctx, storage, path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if issue == nil {
+	exists := issue != nil
+	if !exists {
 		issue = &IssueOperatorStorage{}
-	} else {
-		for _, signingKey := range issue.Claims.SigningKeys {
-			if slices.Contains(params.Claims.SigningKeys, signingKey) {
+	}
+
+	algorithm, err := resolveAlgorithm(params.Algorithm, issue.Algorithm, exists, "operator")
+	if err != nil {
+		return nil, false, err
+	}
+	signingKeys, err := resolveSigningKeys(params.Claims.SigningKeys, issue.Claims.SigningKeys, "operator")
+	if err != nil {
+		return nil, false, err
+	}
+	for _, sk := range signingKeys {
+		if !canSign(algorithm, sk.Algorithm) {
+			return nil, false, fmt.Errorf(
+				"an %s operator cannot have %s signing key %s",
+				algorithm, sk.Algorithm, sk.Name,
+			)
+		}
+	}
+	err = checkStoredOperatorKeys(ctx, storage, params.Operator, algorithm, signingKeys)
+	if err != nil {
+		return nil, false, err
+	}
+	err = checkStoredAccounts(ctx, storage, params.Operator, algorithm, signingKeys)
+	if err != nil {
+		return nil, false, err
+	}
+	if params.CreateSystemAccount {
+		err = checkNewSystemAccount(ctx, storage, params.Operator, algorithm)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	imported, err := operatorImport(ctx, storage, params, algorithm)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if exists {
+		requested := common.SigningKeyNames(signingKeys)
+		for _, signingKey := range common.SigningKeyNames(issue.Claims.SigningKeys) {
+			if slices.Contains(requested, signingKey) {
 				continue
 			}
 			accounts, err := accountsUsingSigningKey(ctx, storage, params.Operator, signingKey)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if len(accounts) > 0 {
-				return nil, fmt.Errorf("operator signing key %s is used by accounts: %s", signingKey, strings.Join(accounts, ", "))
+				return nil, false, fmt.Errorf(
+					"operator signing key %s is used by accounts: %s",
+					signingKey, strings.Join(accounts, ", "),
+				)
 			}
 		}
 
-		// diff current and incomming signing keys
 		// delete removed signing keys
-		for _, signingKey := range issue.Claims.SigningKeys {
-			contains := func(a []string, x string) bool {
-				for _, n := range a {
-					if x == n {
-						return true
-					}
-				}
-				return false
-			}
-			if !contains(params.Claims.SigningKeys, signingKey) {
+		for _, signingKey := range common.SigningKeyNames(issue.Claims.SigningKeys) {
+			if !slices.Contains(requested, signingKey) {
 				p := NkeyParameters{
 					Operator: params.Operator,
 					Signing:  signingKey,
 				}
 				err := deleteOperatorSigningNkey(ctx, storage, p)
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 			}
 		}
 	}
 
 	issue.Claims = params.Claims
+	issue.Claims.SigningKeys = signingKeys
 	issue.Operator = params.Operator
+	issue.Algorithm = algorithm
 	issue.CreateSystemAccount = params.CreateSystemAccount
-	issue.Claims.SigningKeys = params.Claims.SigningKeys
-	issue.Claims.AccountServerURL = params.Claims.AccountServerURL
 	issue.SyncAccountServer = params.SyncAccountServer
 	issue.TLSCACert = params.TLSCACert
 	issue.TLSClientCert = params.TLSClientCert
 	issue.TLSClientKey = params.TLSClientKey
 	issue.TLSFirst = params.TLSFirst
-	err = storeInStorage(ctx, storage, path, issue)
+	err = storeIssueWithKey(ctx, storage, path, issue, getOperatorNkeyPath(params.Operator), imported)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return issue, nil
+	return issue, imported != nil, nil
 }
 
-func issueOperatorNkeys(ctx context.Context, storage logical.Storage, issue IssueOperatorStorage) error {
-	var refreshAccounts bool
-
-	// issue operator nkey
-	p := NkeyParameters{
-		Operator: issue.Operator,
-	}
-	stored, err := readOperatorNkey(ctx, storage, p)
+func checkStoredOperatorKeys(ctx context.Context, storage logical.Storage, operator string, algorithm string, signingKeys []common.SigningKey) error {
+	err := checkStoredKey(ctx, storage, getOperatorNkeyPath(operator), algorithm)
 	if err != nil {
 		return err
 	}
-	if stored == nil {
-		err := addOperatorNkey(ctx, storage, p)
+	for _, sk := range signingKeys {
+		path := getOperatorSigningNkeyPath(operator, sk.Name)
+		err := checkStoredKey(ctx, storage, path, sk.Algorithm)
 		if err != nil {
 			return err
 		}
-		refreshAccounts = true
 	}
+	return nil
+}
+
+// checkStoredAccounts fails when the operator cannot sign its stored accounts, including ones stored before it.
+func checkStoredAccounts(ctx context.Context, storage logical.Storage, operator string, algorithm string, signingKeys []common.SigningKey) error {
+	accounts, err := listAccountIssues(ctx, storage, operator)
+	if err != nil {
+		return err
+	}
+	for _, name := range accounts {
+		account, err := readAccountIssue(ctx, storage, IssueAccountParameters{
+			Operator: operator,
+			Account:  name,
+		})
+		if err != nil || account == nil {
+			return err
+		}
+		// a signing key not listed yet can only be added with an algorithm the operator key can sign
+		signer := algorithm
+		if sk, ok := common.FindSigningKey(signingKeys, account.UseSigningKey); ok {
+			signer = sk.Algorithm
+		}
+		err = checkSigner(signer, "operator", account.Algorithm, "account "+name, account.Claims.SigningKeys)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkNewSystemAccount fails when the sys account that createSystemAccount would create fails its own checks.
+func checkNewSystemAccount(ctx context.Context, storage logical.Storage, operator string, algorithm string) error {
+	sys, err := readAccountIssue(ctx, storage, IssueAccountParameters{
+		Operator: operator,
+		Account:  DefaultSysAccountName,
+	})
+	if err != nil || sys != nil {
+		return err
+	}
+	err = checkStoredKey(ctx, storage, getAccountNkeyPath(operator, DefaultSysAccountName), algorithm)
+	if err != nil {
+		return err
+	}
+	return checkStoredUsers(ctx, storage, operator, DefaultSysAccountName, algorithm, nil)
+}
+
+// operatorImport checks params.ImportSeed and returns the key to store when the operator has none yet.
+func operatorImport(ctx context.Context, storage logical.Storage, params IssueOperatorParameters, algorithm string) (*NKeyStorage, error) {
+	if params.ImportSeed == "" {
+		return nil, nil
+	}
+	kp, err := parseImportSeed(params.ImportSeed, nkeys.PrefixByteOperator, algorithm)
+	if err != nil {
+		return nil, err
+	}
+	defer kp.Wipe()
+
+	stored, err := readOperatorNkey(ctx, storage, NkeyParameters{Operator: params.Operator})
+	if err != nil {
+		return nil, err
+	}
+	if stored != nil {
+		return nil, checkImportedSeed(kp, stored, "operator")
+	}
+
+	id, err := kp.ID()
+	if err != nil {
+		return nil, err
+	}
+	operators, err := listOperatorNkeys(ctx, storage)
+	if err != nil {
+		return nil, err
+	}
+	for _, operator := range operators {
+		nkey, err := readOperatorNkey(ctx, storage, NkeyParameters{Operator: operator})
+		if err != nil {
+			return nil, err
+		}
+		if nkey == nil {
+			continue
+		}
+		other, err := keyIDFromSeed(nkey.Seed)
+		if err != nil {
+			return nil, err
+		}
+		if other == id {
+			return nil, fmt.Errorf("importSeed is already the key of operator %s", operator)
+		}
+	}
+	seed, err := kp.Seed()
+	if err != nil {
+		return nil, err
+	}
+	return &NKeyStorage{Seed: seed}, nil
+}
+
+func issueOperatorNkeys(ctx context.Context, storage logical.Storage, issue IssueOperatorStorage, keyImported bool) error {
+	created, err := addOperatorNkey(ctx, storage, issue.Operator, issue.Algorithm)
+	if err != nil {
+		return err
+	}
+	refreshAccounts := created || keyImported
 
 	// issue operator siginig nkeys
 	for _, signingKey := range issue.Claims.SigningKeys {
-		p := NkeyParameters{
-			Operator: issue.Operator,
-			Signing:  signingKey,
-		}
-		stored, err := readOperatorSigningNkey(ctx, storage, p)
+		created, err := addOperatorSigningNkey(ctx, storage, issue.Operator, signingKey.Name, signingKey.Algorithm)
 		if err != nil {
 			return err
 		}
-		if stored == nil {
-			err := addOperatorSigningNkey(ctx, storage, p)
-			if err != nil {
-				return err
-			}
-			refreshAccounts = true
-		}
+		refreshAccounts = refreshAccounts || created
 	}
 
 	if refreshAccounts {
@@ -523,43 +663,27 @@ func issueOperatorJWT(ctx context.Context, storage logical.Storage, issue IssueO
 	if err != nil {
 		return fmt.Errorf("could not read operator nkey: %s", err)
 	}
+	if data == nil {
+		return fmt.Errorf("operator nkey does not exist")
+	}
 	operatorKeyPair, err := nkeys.FromSeed(data.Seed)
 	if err != nil {
 		return err
 	}
+	defer operatorKeyPair.Wipe()
 	operatorPublicKey, err := operatorKeyPair.PublicKey()
 	if err != nil {
 		return err
 	}
 
-	// receive public key of system account
-	sysAccountPublicKey := ""
-	data, err = readAccountNkey(ctx, storage, NkeyParameters{
-		Operator: issue.Operator,
-		Account:  DefaultSysAccountName,
-	})
+	sysAccountID, err := readAccountID(ctx, storage, issue.Operator, DefaultSysAccountName)
 	if err != nil {
-		return fmt.Errorf("could not read system account nkey: %s", err)
-	}
-	if data != nil {
-		// log.Warn().
-		// 	Str("operator", issue.Operator).
-		// 	Msgf("system account nkey does not exist: %s - Cannot create jwt.", DefaultSysAccountName)
-		// return nil
-		// } else {
-		sysAccountKeyPair, err := nkeys.FromSeed(data.Seed)
-		if err != nil {
-			return fmt.Errorf("could not convert system account nkey to kp: %s", err)
-		}
-		sysAccountPublicKey, err = sysAccountKeyPair.PublicKey()
-		if err != nil {
-			return fmt.Errorf("could not extract pulic key from system account nkey: %s", err)
-		}
+		return fmt.Errorf("could not read system account ID: %s", err)
 	}
 
 	// receive public keys of signing keys
-	var signingPublicKeys []string
-	for _, signingKey := range issue.Claims.SigningKeys {
+	var signingPublicKeys jwt.StringList
+	for _, signingKey := range common.SigningKeyNames(issue.Claims.SigningKeys) {
 		data, err := readOperatorSigningNkey(ctx, storage, NkeyParameters{
 			Operator: issue.Operator,
 			Signing:  signingKey,
@@ -577,19 +701,19 @@ func issueOperatorJWT(ctx context.Context, storage logical.Storage, issue IssueO
 		if err != nil {
 			return err
 		}
-
-		signingKey, err := signingKeyPair.PublicKey()
+		signingPublicKey, err := signingKeyPair.PublicKey()
+		signingKeyPair.Wipe()
 		if err != nil {
 			return err
 		}
-		signingPublicKeys = append(signingPublicKeys, signingKey)
+		signingPublicKeys = append(signingPublicKeys, signingPublicKey)
 	}
 
+	// a post-quantum public key subject becomes its ID on encode
 	issue.Claims.ClaimsData.Subject = operatorPublicKey
-	issue.Claims.ClaimsData.Issuer = operatorPublicKey
-	issue.Claims.Operator.SystemAccount = sysAccountPublicKey
-	issue.Claims.Operator.SigningKeys = signingPublicKeys
+	issue.Claims.Operator.SystemAccount = sysAccountID
 	natsJwt := operatorv1.Convert(&issue.Claims)
+	natsJwt.SigningKeys = signingPublicKeys
 	token, err := natsJwt.Encode(operatorKeyPair)
 	if err != nil {
 		return fmt.Errorf("could not encode operator jwt: %s", err)
@@ -614,7 +738,10 @@ func issueOperatorJWT(ctx context.Context, storage logical.Storage, issue IssueO
 
 // issueSystemAccount creates the system account and its push user if missing; existing ones are left untouched.
 func issueSystemAccount(ctx context.Context, storage logical.Storage, issue IssueOperatorStorage) error {
-	sys, err := readAccountIssue(ctx, storage, IssueAccountParameters{Operator: issue.Operator, Account: DefaultSysAccountName})
+	sys, err := readAccountIssue(ctx, storage, IssueAccountParameters{
+		Operator: issue.Operator,
+		Account:  DefaultSysAccountName,
+	})
 	if err != nil {
 		return err
 	}
@@ -623,8 +750,9 @@ func issueSystemAccount(ctx context.Context, storage logical.Storage, issue Issu
 	}
 
 	err = addAccountIssue(ctx, storage, IssueAccountParameters{
-		Operator: issue.Operator,
-		Account:  DefaultSysAccountName,
+		Operator:  issue.Operator,
+		Account:   DefaultSysAccountName,
+		Algorithm: issue.Algorithm,
 		Claims: accountv1.AccountClaims{
 			Account: accountv1.Account{
 				Imports: []accountv1.Import{},
@@ -690,11 +818,19 @@ func issueSystemAccountUser(ctx context.Context, storage logical.Storage, issue 
 	if err != nil || user != nil {
 		return err
 	}
-
-	_, err = addUserIssue(ctx, storage, IssueUserParameters{
+	sys, err := readAccountIssue(ctx, storage, IssueAccountParameters{
 		Operator: issue.Operator,
 		Account:  DefaultSysAccountName,
-		User:     DefaultPushUser,
+	})
+	if err != nil || sys == nil {
+		return err
+	}
+
+	err = addUserIssue(ctx, storage, IssueUserParameters{
+		Operator:  issue.Operator,
+		Account:   DefaultSysAccountName,
+		User:      DefaultPushUser,
+		Algorithm: storedAlgorithm(sys.Algorithm),
 		Claims: userv1.UserClaims{
 			User: userv1.User{
 				UserPermissionLimits: userv1.UserPermissionLimits{
@@ -731,7 +867,7 @@ func updateAccountIssues(ctx context.Context, storage logical.Storage, issue Iss
 		if acc == nil {
 			continue
 		}
-		err = refreshAccount(ctx, storage, acc)
+		err = refreshAccount(ctx, storage, acc, false)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("account %s: %w", account, err))
 		}
@@ -800,6 +936,7 @@ func getIssueOperatorStatus(ctx context.Context, storage logical.Storage, issue 
 func createResponseIssueOperatorData(issue *IssueOperatorStorage, status *IssueOperatorStatus) (*logical.Response, error) {
 	data := &IssueOperatorData{
 		Operator:            issue.Operator,
+		Algorithm:           storedAlgorithm(issue.Algorithm),
 		CreateSystemAccount: issue.CreateSystemAccount,
 		SyncAccountServer:   issue.SyncAccountServer,
 		Claims:              issue.Claims,
