@@ -13,9 +13,7 @@ import (
 	"github.com/openbao/openbao/sdk/v2/logical"
 )
 
-// natsBackend defines an object that
-// extends the Vault backend and stores the
-// target API's client.
+// NatsBackend is the NATS secrets engine.
 type NatsBackend struct {
 	*framework.Backend
 	lock   sync.RWMutex
@@ -23,6 +21,7 @@ type NatsBackend struct {
 	locks  []*sync.Mutex
 }
 
+// Factory creates and sets up the backend.
 func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
 	b := backend()
 	if err := b.Setup(ctx, conf); err != nil {
@@ -31,9 +30,6 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 	return b, nil
 }
 
-// backend defines the target API backend
-// for Vault. It must include each path
-// and the secrets it will store.
 func backend() *NatsBackend {
 	var b = NatsBackend{
 		locks: locksutil.CreateGenericLocks[sync.Mutex](),
@@ -59,16 +55,17 @@ func backend() *NatsBackend {
 		Invalidate:        b.invalidate,
 		WALRollbackMinAge: 30 * time.Second,
 		PeriodicFunc:      b.periodicFunc,
+		InitializeFunc:    b.initialize,
 	}
 
 	return &b
 }
 
-// backendHelp should contain help information for the backend
 const backendHelp = `
-The HashiCups secrets backend dynamically generates user tokens.
-After mounting this backend, credentials to manage HashiCups user tokens
-must be configured with the "config/" endpoints.
+The NATS secrets engine issues NKeys and JWTs for NATS operators, accounts
+and users, and creds files for users. Operators, accounts and users are
+configured through the issue/ paths; nkey/, jwt/ and creds/ are read-only.
+Account JWTs can be pushed to a NATS account server.
 `
 
 // reset clears any client configuration for a new
@@ -274,7 +271,7 @@ func periodicRefreshUserIssue(ctx context.Context, storage logical.Storage, oper
 		return err
 	}
 	if !issue.Status.User.Nkey || nkey == nil {
-		return refreshUser(ctx, storage, issue)
+		return refreshUser(ctx, storage, issue, nil)
 	}
 	return nil
 }
@@ -307,15 +304,7 @@ func (b *NatsBackend) periodicRefreshAccountIssue(ctx context.Context, storage l
 	nkeyMissing := !issue.Status.Account.Nkey || nkey == nil
 
 	if jwtMissing || nkeyMissing || anyExpiredRevocations(issue) {
-		return refreshAccount(ctx, storage, issue)
+		return refreshAccount(ctx, storage, issue, nil)
 	}
 	return nil
-}
-
-const deprecatedUserBeforeAccount = "creating a user before its account is deprecated and will be rejected in a future release"
-
-func deprecatedWrite() *logical.Response {
-	resp := &logical.Response{}
-	resp.AddWarning("writing and deleting nkey/ and jwt/ paths is deprecated, they will become read-only; keys and JWTs are managed through issue/ paths")
-	return resp
 }

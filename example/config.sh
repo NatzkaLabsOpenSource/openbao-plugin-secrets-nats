@@ -13,11 +13,11 @@ bao write nats-secrets/issue/operator/myop/account/sys/user/default-push @sysacc
 
 echo -e "${BGREEN}> Generate NATS server config with preloaded operator and sys account settings${NC}"    
 OPERATOR_JWT=$(bao read -format=json nats-secrets/jwt/operator/myop  | jq -r .data.jwt)
-SYSACCOUNT_PUBLICKEY=$(bao read -format=json nats-secrets/nkey/operator/myop/account/sys  | jq -r .data.publicKey)
+SYSACCOUNT_ID=$(bao read -format=json nats-secrets/issue/operator/myop/account/sys  | jq -r .data.accountId)
 SYSACCOUNT_JWT=$(bao read -format=json nats-secrets/jwt/operator/myop/account/sys  | jq -r .data.jwt)
 
 TEMPLATE="operator: $OPERATOR_JWT\n
-system_account: $SYSACCOUNT_PUBLICKEY\n
+system_account: $SYSACCOUNT_ID\n
 resolver {\n
 \ttype: full\n
 \tdir: '/tmp/jwt'\n
@@ -26,7 +26,7 @@ resolver {\n
 \ttimeout: \"1.9s\"\n
 }\n
 resolver_preload: {\n
-\t$SYSACCOUNT_PUBLICKEY: $SYSACCOUNT_JWT\n
+\t$SYSACCOUNT_ID: $SYSACCOUNT_JWT\n
 }\n"
 echo -e ${TEMPLATE} > resolver.conf
 

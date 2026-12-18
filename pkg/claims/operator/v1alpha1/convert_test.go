@@ -12,7 +12,7 @@ func TestConvert(t *testing.T) {
 	assert := assert.New(t)
 	claims := &OperatorClaims{
 		Operator: Operator{
-			SigningKeys:           []string{"sk1", "sk2"},
+			SigningKeys:           []common.SigningKey{{Name: "sk1", Algorithm: "ed25519"}},
 			AccountServerURL:      "nats://localhost:4222",
 			OperatorServiceURLs:   []string{"tls://host:port"},
 			SystemAccount:         "systemaccount",
@@ -27,7 +27,8 @@ func TestConvert(t *testing.T) {
 	}
 
 	nats := Convert(claims)
-	assert.Equal(nats.SigningKeys, jwt.StringList{"sk1", "sk2"})
+	// signing key names are not keys; the plugin sets the public keys itself
+	assert.Empty(nats.SigningKeys)
 	assert.Equal(nats.AccountServerURL, "nats://localhost:4222")
 	assert.Equal(nats.OperatorServiceURLs, jwt.StringList{"tls://host:port"})
 	assert.Equal(nats.SystemAccount, "systemaccount")

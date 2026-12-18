@@ -2,12 +2,9 @@ package natsbackend
 
 import (
 	"context"
-	"fmt"
-	"strings"
 
 	"github.com/nats-io/nkeys"
 	"github.com/openbao/openbao/sdk/v2/framework"
-	"github.com/openbao/openbao/sdk/v2/helper/locksutil"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/rs/zerolog/log"
 )
@@ -27,31 +24,14 @@ func pathOperatorSigningNkey(b *NatsBackend) []*framework.Path {
 					Description: "signing key identifier",
 					Required:    false,
 				},
-				"seed": {
-					Type:        framework.TypeString,
-					Description: "Nkey seed - Base64 encoded",
-					Required:    false,
-				},
 			},
 			Operations: map[logical.Operation]framework.OperationHandler{
-				logical.CreateOperation: &framework.PathOperation{
-					Callback:   b.pathAddOperatorSigningNkey,
-					Deprecated: true,
-				},
-				logical.UpdateOperation: &framework.PathOperation{
-					Callback:   b.pathAddOperatorSigningNkey,
-					Deprecated: true,
-				},
 				logical.ReadOperation: &framework.PathOperation{
 					Callback: b.pathReadOperatorSigningNkey,
 				},
-				logical.DeleteOperation: &framework.PathOperation{
-					Callback:   b.pathDeleteOperatorSigningNkey,
-					Deprecated: true,
-				},
 			},
-			HelpSynopsis:    `Manages signing Nkeys.`,
-			HelpDescription: `On create/update: If no signing Nkey seed is passed, a corresponding Nkey is generated.`,
+			HelpSynopsis:    `Reads operator signing Nkeys.`,
+			HelpDescription: `Operator signing Nkeys are created through the signingKeys of issue/operator.`,
 		},
 		{
 			Pattern: "nkey/operator/" + framework.GenericNameRegex("operator") + "/signing/?$",
@@ -71,22 +51,6 @@ func pathOperatorSigningNkey(b *NatsBackend) []*framework.Path {
 			HelpDescription: "pathRoleListHelpDescription",
 		},
 	}
-}
-
-func (b *NatsBackend) pathAddOperatorSigningNkey(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
-	err := data.Validate()
-	if err != nil {
-		return logical.ErrorResponse(InvalidParametersError), logical.ErrInvalidRequest
-	}
-
-	params := nkeyParams(data)
-	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-
-	err = addOperatorSigningNkey(ctx, req.Storage, params)
-	if err != nil {
-		return logical.ErrorResponse(fmt.Sprintf("%s: %s", AddingNkeyFailedError, err.Error())), nil
-	}
-	return deprecatedWrite(), nil
 }
 
 func (b *NatsBackend) pathReadOperatorSigningNkey(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
@@ -125,30 +89,6 @@ func (b *NatsBackend) pathListOperatorSigningNkeys(ctx context.Context, req *log
 	return logical.ListResponse(entries), nil
 }
 
-func (b *NatsBackend) pathDeleteOperatorSigningNkey(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
-	err := data.Validate()
-	if err != nil {
-		return logical.ErrorResponse(InvalidParametersError), logical.ErrInvalidRequest
-	}
-
-	params := nkeyParams(data)
-	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-
-	accounts, err := accountsUsingSigningKey(ctx, req.Storage, params.Operator, params.Signing)
-	if err != nil {
-		return logical.ErrorResponse(DeleteNkeyFailedError), nil
-	}
-	if len(accounts) > 0 {
-		return logical.ErrorResponse("operator signing key %s is used by accounts: %s", params.Signing, strings.Join(accounts, ", ")), nil
-	}
-
-	err = deleteOperatorSigningNkey(ctx, req.Storage, params)
-	if err != nil {
-		return logical.ErrorResponse(DeleteNkeyFailedError), nil
-	}
-	return deprecatedWrite(), nil
-}
-
 func readOperatorSigningNkey(ctx context.Context, storage logical.Storage, params NkeyParameters) (*NKeyStorage, error) {
 	path := getOperatorSigningNkeyPath(params.Operator, params.Signing)
 	return readNkey(ctx, storage, path)
@@ -159,30 +99,13 @@ func deleteOperatorSigningNkey(ctx context.Context, storage logical.Storage, par
 	return deleteNkey(ctx, storage, path)
 }
 
-func addOperatorSigningNkey(ctx context.Context, storage logical.Storage, params NkeyParameters) error {
+func addOperatorSigningNkey(ctx context.Context, storage logical.Storage, operator string, signing string, algorithm string) (bool, error) {
 	log.Info().
-		Str("operator", params.Operator).Str("signing", params.Signing).
-		Msg("create/update operator signing nkey")
+		Str("operator", operator).Str("signing", signing).
+		Msg("create operator signing nkey")
 
-	path := getOperatorSigningNkeyPath(params.Operator, params.Signing)
-	err := addNkey(ctx, storage, path, nkeys.PrefixByteOperator, params, "operator")
-	if err != nil {
-		return err
-	}
-
-	iParams := IssueOperatorParameters{
-		Operator: params.Operator,
-	}
-
-	issue, err := readOperatorIssue(ctx, storage, iParams)
-	if err != nil {
-		return err
-	}
-	if issue == nil {
-		//ignore error, try to create issue
-		addOperatorIssue(ctx, storage, iParams)
-	}
-	return nil
+	path := getOperatorSigningNkeyPath(operator, signing)
+	return addNkey(ctx, storage, path, nkeys.PrefixByteOperator, algorithm, nil)
 }
 
 func listOperatorSigningNkeys(ctx context.Context, storage logical.Storage, params NkeyParameters) ([]string, error) {

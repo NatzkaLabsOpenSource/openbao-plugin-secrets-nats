@@ -54,18 +54,21 @@ func createConnection(url string, userJWT []byte, userKp nkeys.KeyPair, tlsCfg *
 		return nil, fmt.Errorf("invalid tls configuration: %w", err)
 	}
 
-	nats.NewInbox()
-	getOpt := func(theJWT string, kp nkeys.KeyPair) nats.Option {
-		return nats.UserJWT(
-			func() (string, error) {
-				return theJWT, nil
-			}, func(nonce []byte) ([]byte, error) {
-				return kp.Sign(nonce)
-			})
+	jwtHandler := func() (string, error) {
+		return string(userJWT), nil
 	}
-
-	opts := append(tlsOpts, getOpt(string(userJWT), userKp))
+	opts := append(tlsOpts, nats.UserJWT(jwtHandler, signNonce(userKp)))
 	return nats.Connect(url, createDefaultToolOptions("nsc_push", opts...)...)
+}
+
+// signNonce signs the server's nonce; nats-server verifies ML-DSA nonce signatures with a FIPS 204 context.
+func signNonce(kp nkeys.KeyPair) nats.SignatureHandler {
+	return func(nonce []byte) ([]byte, error) {
+		if kp.Algorithm().IsPostQuantum() {
+			return kp.SignWithContext(nonce, nkeys.ContextClientAuthNonceV1)
+		}
+		return kp.Sign(nonce)
+	}
 }
 
 func createDefaultToolOptions(name string, o ...nats.Option) []nats.Option {

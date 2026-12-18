@@ -49,10 +49,15 @@ func TestCaseFoldedKeysCannotOverridePath(t *testing.T) {
 		return resp
 	}
 
-	do(logical.CreateOperation, "issue/operator/op1", map[string]interface{}{"claims": map[string]interface{}{"operator": map[string]interface{}{"signingKeys": []string{"sk1", "sk2"}}}})
-	do(logical.CreateOperation, "issue/operator/op1/account/acc1", nil)
-	do(logical.CreateOperation, "issue/operator/op1/account/acc1/user/alice", nil)
-	do(logical.CreateOperation, "issue/operator/op1/account/acc1/user/bob", nil)
+	do(logical.CreateOperation, "issue/operator/op1", map[string]interface{}{
+		"algorithm": AlgorithmEd25519,
+		"claims": map[string]interface{}{
+			"operator": map[string]interface{}{"signingKeys": signingKeys("sk1", "sk2")},
+		},
+	})
+	do(logical.CreateOperation, "issue/operator/op1/account/acc1", alg(AlgorithmEd25519))
+	do(logical.CreateOperation, "issue/operator/op1/account/acc1/user/alice", alg(AlgorithmEd25519))
+	do(logical.CreateOperation, "issue/operator/op1/account/acc1/user/bob", alg(AlgorithmEd25519))
 
 	alice := do(logical.ReadOperation, "nkey/operator/op1/account/acc1/user/alice", nil)
 	resp := do(logical.ReadOperation, "nkey/operator/op1/account/acc1/user/alice", map[string]interface{}{"uſer": "bob"})
@@ -74,7 +79,12 @@ func TestConcurrentUserDeletesKeepAllRevocations(t *testing.T) {
 	b, reqStorage := getTestBackend(t)
 	ctx := context.Background()
 	do := func(op logical.Operation, path string) *logical.Response {
-		resp, err := b.HandleRequest(ctx, &logical.Request{Operation: op, Path: path, Storage: reqStorage})
+		resp, err := b.HandleRequest(ctx, &logical.Request{
+			Operation: op,
+			Path:      path,
+			Storage:   reqStorage,
+			Data:      alg(AlgorithmEd25519),
+		})
 		assert.NoError(t, err)
 		assert.False(t, resp.IsError())
 		return resp
@@ -103,13 +113,21 @@ func TestConcurrentUserDeletesKeepAllRevocations(t *testing.T) {
 func TestPeriodicContinuesAfterFailure(t *testing.T) {
 	ctx := context.Background()
 	b, s := getTestBackend(t)
-	sync := map[string]interface{}{"syncAccountServer": true}
+	sync := map[string]interface{}{
+		"syncAccountServer": true,
+		"algorithm":         AlgorithmEd25519,
+	}
 	for path, data := range map[string]map[string]interface{}{"issue/operator/op0": sync, "issue/operator/op1": sync} {
 		resp, err := b.HandleRequest(ctx, &logical.Request{Operation: logical.UpdateOperation, Path: path, Storage: s, Data: data})
 		assert.NoError(t, err)
 		assert.False(t, resp != nil && resp.IsError(), "%v", resp)
 	}
-	resp, err := b.HandleRequest(ctx, &logical.Request{Operation: logical.UpdateOperation, Path: "issue/operator/op1/account/acc1", Storage: s})
+	resp, err := b.HandleRequest(ctx, &logical.Request{
+		Operation: logical.UpdateOperation,
+		Path:      "issue/operator/op1/account/acc1",
+		Storage:   s,
+		Data:      alg(AlgorithmEd25519),
+	})
 	assert.NoError(t, err)
 	assert.False(t, resp != nil && resp.IsError(), "%v", resp)
 	assert.NoError(t, s.Put(ctx, &logical.StorageEntry{Key: getAccountIssuePath("op0", "broken"), Value: []byte("{")}))

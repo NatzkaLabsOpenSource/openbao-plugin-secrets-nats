@@ -9,7 +9,6 @@ import (
 func Convert(claims *OperatorClaims) *jwt.OperatorClaims {
 	nats := &jwt.OperatorClaims{
 		Operator: jwt.Operator{
-			SigningKeys:           claims.SigningKeys,
 			AccountServerURL:      claims.AccountServerURL,
 			OperatorServiceURLs:   claims.OperatorServiceURLs,
 			SystemAccount:         claims.SystemAccount,

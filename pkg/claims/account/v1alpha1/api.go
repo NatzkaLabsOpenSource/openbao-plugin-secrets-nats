@@ -46,7 +46,7 @@ type Account struct {
 	Limits OperatorLimits `json:"limits,omitempty"`
 	// A list of signing keys the account can use
 	// +kubebuilder:validation:Optional
-	SigningKeys []string `json:"signingKeys,omitempty"`
+	SigningKeys []common.SigningKey `json:"signingKeys,omitempty"`
 	// Stores user JWTs that have been revoked and the time they were revoked
 	// +kubebuilder:validation:Optional
 	Revocations map[string]int64 `json:"revocations,omitempty"`

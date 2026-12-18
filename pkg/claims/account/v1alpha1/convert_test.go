@@ -71,7 +71,7 @@ func TestConvert(t *testing.T) {
 					MaxBytesRequired:     true,
 				},
 			},
-			SigningKeys: []string{},
+			SigningKeys: []common.SigningKey{},
 			Revocations: map[string]int64{"r3": 1675804525, "r4": 1675804524},
 			DefaultPermissions: common.Permissions{
 				Pub: common.Permission{

@@ -1,4 +1,5 @@
 {
+  "algorithm": "ed25519",
   "revocationsTTL": 5,
   "claims": {
     "account": {
