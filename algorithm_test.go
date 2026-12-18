@@ -32,22 +32,23 @@ func TestAlgorithmRequiredOnCreate(t *testing.T) {
 	c.ok("issue/operator/op1/account/acc1/user/u1", alg(AlgorithmMLDSA44))
 }
 
-func TestAlgorithmCannotChange(t *testing.T) {
+func TestAlgorithmChangesOnlyFromEd25519ToMLDSA(t *testing.T) {
 	c := newTestClient(t)
 	paths := []string{
 		"issue/operator/op1",
 		"issue/operator/op1/account/acc1",
-		"issue/operator/op1/account/acc1/user/u1",
 	}
 	for _, path := range paths {
-		c.ok(path, alg(AlgorithmEd25519))
+		c.ok(path, alg(AlgorithmMLDSA44))
 	}
 	for _, path := range paths {
 		c.ok(path, nil)
-		c.ok(path, alg(AlgorithmEd25519))
-		msg := c.fails(path, alg(AlgorithmMLDSA44))
-		assert.Contains(t, msg, "algorithm cannot be changed from ed25519 to mldsa44")
-		assert.Equal(t, AlgorithmEd25519, c.read(path)["algorithm"])
+		c.ok(path, alg(AlgorithmMLDSA44))
+		for _, requested := range []string{AlgorithmEd25519, AlgorithmMLDSA65} {
+			msg := c.fails(path, alg(requested))
+			assert.Contains(t, msg, "algorithm can only be changed from ed25519 to mldsa44, mldsa65 or mldsa87")
+		}
+		assert.Equal(t, AlgorithmMLDSA44, c.read(path)["algorithm"])
 	}
 }
 

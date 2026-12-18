@@ -82,14 +82,14 @@ Operators, accounts and users are configured through the `issue/` paths; `nkey/`
 ### Issues
 
 Creating an issue generates its nkey with the given `algorithm`, or stores the seed passed in `importSeed`. An account must exist before its users are created.
-Writes replace the whole issue, so send the full configuration every time. `algorithm`, `importSeed` and `importId` may be left out on later writes; if they are sent, they must match what is stored.
+Writes replace the whole issue, so send the full configuration every time. `importSeed` and `importId` may be left out on later writes; if they are sent, they must match what is stored. Leaving out `algorithm` keeps the stored one; a different one rotates the key, see [Moving from Ed25519 to ML-DSA](#moving-from-ed25519-to-ml-dsa).
 **Note: if you don't provide any claims for an operator, account or user, the plugin will generate a default set of claims. The default claims are set to "you are not allowed to do anything".**
 
 #### **Operator**
 
 | Key               | Type        | Required | Default | Description                                                                                                              |
 | ----------------- | ----------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
-| algorithm         | string      | on create | ""     | Key algorithm: `ed25519`, `mldsa44`, `mldsa65` or `mldsa87`. Cannot be changed later. See [Post-quantum keys](#-post-quantum-ml-dsa-keys). |
+| algorithm         | string      | on create | ""     | Key algorithm: `ed25519`, `mldsa44`, `mldsa65` or `mldsa87`. Changing it from `ed25519` to ML-DSA later rotates the key. See [Post-quantum keys](#-post-quantum-ml-dsa-keys). |
 | importSeed        | string      | false    | ""      | Operator seed to use instead of generating one. Only when creating the operator.                                         |
 | createSystemAccount | bool      | false    | false   | Create the `sys` account with the operator's algorithm and its `default-push` user with the `sys` account's.              |
 | syncAccountServer | bool        | false    | false   | If set to true, the plugin will push the generated credentials to the configured account server.                         |
@@ -103,21 +103,21 @@ Writes replace the whole issue, so send the full configuration every time. `algo
 
 | Key           | Type        | Required | Default | Description                                                                                                           |
 | ------------- | ----------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
-| algorithm     | string      | on create | ""     | Key algorithm: `ed25519`, `mldsa44`, `mldsa65` or `mldsa87`. Cannot be changed later.                                 |
+| algorithm     | string      | on create | ""     | Key algorithm: `ed25519`, `mldsa44`, `mldsa65` or `mldsa87`. Changing it from `ed25519` to ML-DSA later rotates the key. |
 | importSeed    | string      | false    | ""      | Account seed to use instead of generating one. Only when creating the account.                                        |
 | importId      | string      | false    | ""      | Account ID for `importSeed`, for an account that was rotated to that ML-DSA key elsewhere and kept its original ID.    |
 | useSigningKey | string      | false    | ""      | Operator signing key's name, e.g. "opsk1"                                                                             |
-| revocationsTTL | int        | false    | 0       | Seconds to keep revocation entries for deleted users in the account JWT. 0 keeps them forever.                       |
+| revocationsTTL | int        | false    | 0       | Seconds to keep revocation entries for deleted or rotated users in the account JWT. 0 keeps them forever.                       |
 | claims        | json string | false    | {}      | Claims to be added to the account's JWT. See [pkg/claims/account/v1alpha1/api.go](pkg/claims/account/v1alpha1/api.go) |
 
 #### **User**
 
 | Key           | Type        | Required | Default | Description                                                                                                  |
 | ------------- | ----------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------ |
-| algorithm     | string      | on create | ""     | Key algorithm: `ed25519`, `mldsa44`, `mldsa65` or `mldsa87`. Cannot be changed later.                        |
+| algorithm     | string      | on create | ""     | Key algorithm: `ed25519`, `mldsa44`, `mldsa65` or `mldsa87`. Changing it later rotates the key.              |
 | importSeed    | string      | false    | ""      | User seed to use instead of generating one. Only when creating the user.                                     |
 | useSigningKey | string      | false    | ""      | Account signing key's name, e.g. "ask1"                                                                      |
-| credsTTL      | int         | false    | 0       | Lifetime in seconds of the creds returned by `creds/`. 0 issues creds without expiry.                         |
+| credsTTL      | int         | false    | 0       | Lifetime in seconds of the creds returned by `creds/`. 0 issues creds without expiry, which is deprecated: the write returns a warning, because such creds work again once their revocation expires. |
 | claims        | json string | false    | {}      | Claims to be added to the user's JWT. See [pkg/claims/user/v1alpha1/api.go](pkg/claims/user/v1alpha1/api.go) |
 
 Reading an account issue also returns its `accountId`, the ID the NATS server knows the account by. Use the `sys` account's `accountId` for `system_account` in the NATS server configuration.
@@ -143,13 +143,39 @@ NATS supports ML-DSA keys and signatures from nats-server 2.15.4 on. Each operat
 - Writes that break this rule are refused before anything is stored.
 - `createSystemAccount` creates the `sys` account with the operator's algorithm and the `default-push` user with the `sys` account's. The plugin signs the server nonce with ML-DSA itself, so pushing account JWTs works with any algorithm.
 - An ML-DSA key's ID is a hash of its public key (`OPQ…`, `APQ…`, `UPQ…`). JWTs and server configuration reference IDs, not public keys.
-- nats.go does not yet sign the login nonce of ML-DSA user keys. Give users of Go clients `"algorithm": "ed25519"`, which works under ML-DSA accounts.
+- ML-DSA user keys need a client library that supports them. Check your clients before giving their users an ML-DSA algorithm; `"algorithm": "ed25519"` users work under ML-DSA accounts.
 
 ```console
 $ bao write nats-secrets/issue/operator/myop algorithm=mldsa44 createSystemAccount=true
 ```
 
-Moving existing Ed25519 keys to ML-DSA is not supported yet.
+### Moving from Ed25519 to ML-DSA
+
+Changing `algorithm` on an existing operator, account or user rotates its key: the plugin generates a new key and re-signs everything that depends on it. Sending the same algorithm again does nothing. Operators and accounts can only change from Ed25519 to ML-DSA; users can change to any algorithm. Signing keys are not rotated: add an ML-DSA one under a new name and move accounts or users to it.
+
+Old operator and account keys stay trusted until nothing depends on them, so clients keep working during the move. The plugin drops them itself and shows them read-only under `status.previousKey` until then.
+
+- **Operator**: the old key is added to the operator's signing keys and keeps signing Ed25519 accounts without `useSigningKey`, because servers still running the old operator JWT trust only that key. It is dropped once no stored account JWT is signed by it; `status.previousKey.usedBy` lists those accounts.
+- **Account**: the account keeps its ID. The new key goes into the account JWT's `public_key` and the old key stays an account signing key, so creds signed with it keep working until the longest `credsTTL` of those users has passed. Only the current `credsTTL` and `useSigningKey` count: creds issued under a longer earlier `credsTTL`, or before a user moved to a signing key, stop working sooner. With `syncAccountServer`, the old key is also kept until the new account JWT has been pushed. Creds of users without `credsTTL` never expire, so those users must fetch new creds after the rotation; the write returns a warning listing them.
+- **User**: creds signed with the old key keep working until they expire, and clients switch to the new key with their next creds; deleting the user revokes those creds too. A key that was ever used without `credsTTL` may have creds that never expire, so it is revoked right away and its clients must fetch new creds.
+
+To move a deployment:
+
+1. Upgrade every NATS server to 2.15.4 or later.
+2. Set an ML-DSA `algorithm` on the operator. Add the ML-DSA operator signing keys that accounts will move to in the same write, so the next step deploys them too. Pushing account JWTs keeps working on servers that still run the old operator JWT.
+3. Restart every server with the new operator JWT from `jwt/operator/<operator>`; a reload cannot change the operator. `system_account` stays the same, because accounts keep their IDs.
+4. Move the accounts: change their `algorithm`, or point `useSigningKey` at an ML-DSA operator signing key. Rotate `sys` as well. The plugin creates it with `createSystemAccount`, so write back its current configuration with the new algorithm:
+
+   ```console
+   $ bao read -format=json nats-secrets/issue/operator/myop/account/sys \
+       | jq '.data | {claims, useSigningKey, revocationsTTL, algorithm: "mldsa44"}' \
+       | bao write nats-secrets/issue/operator/myop/account/sys -
+   ```
+
+   With `syncAccountServer` the plugin pushes the new account JWTs; otherwise distribute them yourself.
+5. Add ML-DSA account signing keys and point the users' `useSigningKey` at them.
+6. Optionally rotate users. Make sure their clients support ML-DSA keys first.
+7. Remove the old Ed25519 signing keys once nothing uses them, then restart the servers with the operator JWT again, so they stop trusting the old operator keys.
 
 ### Upgrading from earlier versions
 

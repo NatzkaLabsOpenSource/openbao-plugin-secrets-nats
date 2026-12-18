@@ -52,6 +52,7 @@ func TestSigningKeyReferences(t *testing.T) {
 		resp := do(logical.UpdateOperation, "issue/operator/op1/account/acc1/user/u2", map[string]interface{}{
 			"algorithm":     AlgorithmEd25519,
 			"useSigningKey": "ask1",
+			"credsTTL":      3600,
 		})
 		assert.Nil(t, resp)
 
