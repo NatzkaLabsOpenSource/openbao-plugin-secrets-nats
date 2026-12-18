@@ -139,6 +139,9 @@ func (b *NatsBackend) periodicSyncOperator(ctx context.Context, storage logical.
 			errs = append(errs, fmt.Errorf("account %s: %w", account, err))
 		}
 	}
+	if err := b.dropRetiredOperatorKey(ctx, storage, operator); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -242,6 +245,12 @@ func (b *NatsBackend) periodicRefreshAccountIssue(ctx context.Context, storage l
 	}
 	nkeyMissing := !issue.Status.Account.Nkey || nkey == nil
 
+	if nkey != nil && nkey.Previous != nil {
+		dropped, err := dropRetiredAccountKey(ctx, storage, issue, nkey)
+		if err != nil || dropped {
+			return err
+		}
+	}
 	if jwtMissing || nkeyMissing || anyExpiredRevocations(issue) {
 		return refreshAccount(ctx, storage, issue, false)
 	}

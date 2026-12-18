@@ -2,6 +2,7 @@ package natsbackend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -180,6 +181,11 @@ func (b *NatsBackend) pathAddUserIssue(ctx context.Context, req *logical.Request
 	if err != nil {
 		return logical.ErrorResponse(fmt.Sprintf("%s: %s", AddingIssueFailedError, err.Error())), nil
 	}
+	if params.CredsTTL <= 0 {
+		return &logical.Response{
+			Warnings: []string{"creds without expiry are deprecated, set credsTTL"},
+		}, nil
+	}
 	return nil, nil
 }
 
@@ -251,12 +257,17 @@ func addUserIssue(ctx context.Context, storage logical.Storage, params IssueUser
 		Msgf("issue user")
 
 	// store issue
-	issue, err := storeUserIssue(ctx, storage, params)
+	issue, revokedIn, err := storeUserIssue(ctx, storage, params)
 	if err != nil {
 		return err
 	}
 
-	return refreshUser(ctx, storage, issue)
+	err = refreshUser(ctx, storage, issue)
+	if revokedIn != nil {
+		// a retry does not rotate again, so the revocation is published even when refreshUser fails
+		err = errors.Join(err, refreshAccount(ctx, storage, revokedIn, false))
+	}
+	return err
 }
 
 // refreshUser creates the user's nkey when missing and re-pushes accounts for the push user.
@@ -385,52 +396,76 @@ func storeUserIssueUpdate(ctx context.Context, storage logical.Storage, issue *I
 	return issue, nil
 }
 
-func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUserParameters) (*IssueUserStorage, error) {
+// storeUserIssue stores the user issue and returns the account when an algorithm change revoked the old key in it.
+func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUserParameters) (*IssueUserStorage, *IssueAccountStorage, error) {
 	account, err := readAccountIssue(ctx, storage, IssueAccountParameters{
 		Operator: params.Operator,
 		Account:  params.Account,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if account == nil {
-		return nil, fmt.Errorf("account %s does not exist", params.Account)
+		return nil, nil, fmt.Errorf("account %s does not exist", params.Account)
 	}
 
 	path := getUserIssuePath(params.Operator, params.Account, params.User)
 
 	issue, err := getFromStorage[IssueUserStorage](ctx, storage, path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	exists := issue != nil
 	if !exists {
 		issue = &IssueUserStorage{}
 	}
 
-	algorithm, err := resolveAlgorithm(params.Algorithm, issue.Algorithm, exists, "user")
+	algorithm, rotate, err := resolveEntityAlgorithm(params.Algorithm, issue.Algorithm, exists, "user", true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	keyAlgorithm := algorithm
+	if rotate {
+		keyAlgorithm = storedAlgorithm(issue.Algorithm)
+		if params.ImportSeed != "" {
+			return nil, nil, errors.New("user: importSeed cannot be combined with an algorithm change")
+		}
 	}
 	signer := account.Algorithm
 	if params.UseSigningKey != "" {
 		sk, ok := common.FindSigningKey(account.Claims.SigningKeys, params.UseSigningKey)
 		if !ok {
-			return nil, fmt.Errorf("account signing key %s does not exist", params.UseSigningKey)
+			return nil, nil, fmt.Errorf("account signing key %s does not exist", params.UseSigningKey)
 		}
 		signer = sk.Algorithm
 	}
 	err = checkSigner(signer, "account", algorithm, "user", nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	err = checkStoredKey(ctx, storage, getUserNkeyPath(params.Operator, params.Account, params.User), algorithm)
+	err = checkStoredKey(ctx, storage, getUserNkeyPath(params.Operator, params.Account, params.User), keyAlgorithm)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	imported, err := userImport(ctx, storage, params, algorithm)
+	key, err := userImport(ctx, storage, params, algorithm)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	var revokedIn *IssueAccountStorage
+	if rotate {
+		var oldID string
+		key, oldID, err = rotatedUserKey(ctx, storage, params, algorithm)
+		if err != nil {
+			return nil, nil, err
+		}
+		// creds issued under the stored credsTTL expire on their own, those without it never do
+		if oldID != "" && issue.CredsTTL <= 0 {
+			if account.Status.Revocations == nil {
+				account.Status.Revocations = map[string]int64{}
+			}
+			account.Status.Revocations[oldID] = time.Now().Unix()
+			revokedIn = account
+		}
 	}
 
 	issue.Claims = params.Claims
@@ -441,11 +476,20 @@ func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUs
 	issue.UseSigningKey = params.UseSigningKey
 	issue.CredsTTL = params.CredsTTL
 	keyPath := getUserNkeyPath(params.Operator, params.Account, params.User)
-	err = storeIssueWithKey(ctx, storage, path, issue, keyPath, imported)
-	if err != nil {
-		return nil, err
+	var writes []storageWrite
+	if revokedIn != nil {
+		// without transactions, the old key must not outlive a partial write unrevoked
+		writes = append(writes, storageWrite{
+			path:  getAccountIssuePath(params.Operator, params.Account),
+			value: revokedIn,
+		})
 	}
-	return issue, nil
+	writes = append(writes, issueWrites(path, issue, keyPath, key)...)
+	err = storeTogether(ctx, storage, writes...)
+	if err != nil {
+		return nil, nil, err
+	}
+	return issue, revokedIn, nil
 }
 
 // userImport checks params.ImportSeed and returns the key to store when the user has none yet.
@@ -528,6 +572,11 @@ func issueUserNKeys(ctx context.Context, storage logical.Storage, issue IssueUse
 }
 
 func issueUserCreds(ctx context.Context, storage logical.Storage, params IssueUserParameters) (*IssuedCreds, error) {
+	return signUserCreds(ctx, storage, false, params)
+}
+
+// signUserCreds signs user creds; with retiredSigner, users signed by the account key get its retired key while it is kept and can sign them.
+func signUserCreds(ctx context.Context, storage logical.Storage, retiredSigner bool, params IssueUserParameters) (*IssuedCreds, error) {
 	issue, err := readUserIssue(ctx, storage, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read issue: %w", err)
@@ -553,6 +602,15 @@ func issueUserCreds(ctx context.Context, storage logical.Storage, params IssueUs
 	}
 	if useSigningKey == "" {
 		seed = accountNkey.Seed
+		if retiredSigner && accountNkey.Previous != nil {
+			retired, err := seedAlgorithm(accountNkey.Previous.Seed)
+			if err != nil {
+				return nil, err
+			}
+			if canSign(retired, issue.Algorithm) {
+				seed = accountNkey.Previous.Seed
+			}
+		}
 	} else {
 		signingNkey, err := readAccountSigningNkey(ctx, storage, NkeyParameters{
 			Operator: issue.Operator,

@@ -78,9 +78,10 @@ type IssueOperatorData struct {
 }
 
 type IssueOperatorStatus struct {
-	Operator          IssueStatus `json:"operator"`
-	SystemAccount     IssueStatus `json:"systemAccount"`
-	SystemAccountUser IssueStatus `json:"systemAccountUser"`
+	Operator          IssueStatus        `json:"operator"`
+	SystemAccount     IssueStatus        `json:"systemAccount"`
+	SystemAccountUser IssueStatus        `json:"systemAccountUser"`
+	PreviousKey       *PreviousKeyStatus `json:"previousKey,omitempty"`
 }
 
 type IssueStatus struct {
@@ -262,12 +263,12 @@ func addOperatorIssue(ctx context.Context, storage logical.Storage, params Issue
 		Msgf("issue operator")
 
 	// store issue
-	issue, keyImported, err := storeOperatorIssue(ctx, storage, params)
+	issue, keyChanged, err := storeOperatorIssue(ctx, storage, params)
 	if err != nil {
 		return err
 	}
 
-	err = refreshOperator(ctx, storage, issue, keyImported)
+	err = refreshOperator(ctx, storage, issue, keyChanged)
 	if err != nil {
 		return err
 	}
@@ -316,11 +317,11 @@ func refreshAccountResolvers(ctx context.Context, storage logical.Storage, issue
 	return nil
 }
 
-// refreshOperator creates missing nkeys and re-signs the JWT; keyImported reports a key stored with the issue.
-func refreshOperator(ctx context.Context, storage logical.Storage, issue *IssueOperatorStorage, keyImported bool) error {
+// refreshOperator creates missing nkeys and re-signs the JWT; keyChanged reports a key stored with the issue.
+func refreshOperator(ctx context.Context, storage logical.Storage, issue *IssueOperatorStorage, keyChanged bool) error {
 
 	// create nkey and signing nkeys
-	err := issueOperatorNkeys(ctx, storage, *issue, keyImported)
+	err := issueOperatorNkeys(ctx, storage, *issue, keyChanged)
 	if err != nil {
 		return err
 	}
@@ -429,9 +430,16 @@ func storeOperatorIssue(ctx context.Context, storage logical.Storage, params Iss
 		issue = &IssueOperatorStorage{}
 	}
 
-	algorithm, err := resolveAlgorithm(params.Algorithm, issue.Algorithm, exists, "operator")
+	algorithm, rotate, err := resolveEntityAlgorithm(params.Algorithm, issue.Algorithm, exists, "operator", false)
 	if err != nil {
 		return nil, false, err
+	}
+	keyAlgorithm := algorithm
+	if rotate {
+		keyAlgorithm = storedAlgorithm(issue.Algorithm)
+		if params.ImportSeed != "" {
+			return nil, false, errors.New("operator: importSeed cannot be combined with an algorithm change")
+		}
 	}
 	signingKeys, err := resolveSigningKeys(params.Claims.SigningKeys, issue.Claims.SigningKeys, "operator")
 	if err != nil {
@@ -445,7 +453,7 @@ func storeOperatorIssue(ctx context.Context, storage logical.Storage, params Iss
 			)
 		}
 	}
-	err = checkStoredOperatorKeys(ctx, storage, params.Operator, algorithm, signingKeys)
+	err = checkStoredOperatorKeys(ctx, storage, params.Operator, keyAlgorithm, signingKeys)
 	if err != nil {
 		return nil, false, err
 	}
@@ -459,9 +467,15 @@ func storeOperatorIssue(ctx context.Context, storage logical.Storage, params Iss
 			return nil, false, err
 		}
 	}
-	imported, err := operatorImport(ctx, storage, params, algorithm)
+	key, err := operatorImport(ctx, storage, params, algorithm)
 	if err != nil {
 		return nil, false, err
+	}
+	if rotate {
+		key, err = rotatedKey(ctx, storage, getOperatorNkeyPath(params.Operator), nkeys.PrefixByteOperator, algorithm)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 
 	if exists {
@@ -507,11 +521,11 @@ func storeOperatorIssue(ctx context.Context, storage logical.Storage, params Iss
 	issue.TLSClientCert = params.TLSClientCert
 	issue.TLSClientKey = params.TLSClientKey
 	issue.TLSFirst = params.TLSFirst
-	err = storeIssueWithKey(ctx, storage, path, issue, getOperatorNkeyPath(params.Operator), imported)
+	err = storeTogether(ctx, storage, issueWrites(path, issue, getOperatorNkeyPath(params.Operator), key)...)
 	if err != nil {
 		return nil, false, err
 	}
-	return issue, imported != nil, nil
+	return issue, key != nil, nil
 }
 
 func checkStoredOperatorKeys(ctx context.Context, storage logical.Storage, operator string, algorithm string, signingKeys []common.SigningKey) error {
@@ -622,12 +636,12 @@ func operatorImport(ctx context.Context, storage logical.Storage, params IssueOp
 	return &NKeyStorage{Seed: seed}, nil
 }
 
-func issueOperatorNkeys(ctx context.Context, storage logical.Storage, issue IssueOperatorStorage, keyImported bool) error {
+func issueOperatorNkeys(ctx context.Context, storage logical.Storage, issue IssueOperatorStorage, keyChanged bool) error {
 	created, err := addOperatorNkey(ctx, storage, issue.Operator, issue.Algorithm)
 	if err != nil {
 		return err
 	}
-	refreshAccounts := created || keyImported
+	refreshAccounts := created || keyChanged
 
 	// issue operator siginig nkeys
 	for _, signingKey := range issue.Claims.SigningKeys {
@@ -708,6 +722,13 @@ func issueOperatorJWT(ctx context.Context, storage logical.Storage, issue IssueO
 		}
 		signingPublicKeys = append(signingPublicKeys, signingPublicKey)
 	}
+	if data.Previous != nil {
+		previousPublicKey, err := seedPublicKey(data.Previous.Seed)
+		if err != nil {
+			return err
+		}
+		signingPublicKeys = append(signingPublicKeys, previousPublicKey)
+	}
 
 	// a post-quantum public key subject becomes its ID on encode
 	issue.Claims.ClaimsData.Subject = operatorPublicKey
@@ -749,7 +770,7 @@ func issueSystemAccount(ctx context.Context, storage logical.Storage, issue Issu
 		return issueSystemAccountUser(ctx, storage, issue)
 	}
 
-	err = addAccountIssue(ctx, storage, IssueAccountParameters{
+	_, err = addAccountIssue(ctx, storage, IssueAccountParameters{
 		Operator:  issue.Operator,
 		Account:   DefaultSysAccountName,
 		Algorithm: issue.Algorithm,
@@ -888,6 +909,10 @@ func getIssueOperatorStatus(ctx context.Context, storage logical.Storage, issue 
 	})
 	if err == nil && nkey != nil {
 		status.Operator.Nkey = true
+		status.PreviousKey, _ = retiredKeyStatus(nkey)
+		if status.PreviousKey != nil {
+			status.PreviousKey.UsedBy, _ = accountsUsingRetiredOperatorKey(ctx, storage, issue.Operator, status.PreviousKey.ID)
+		}
 	}
 	jwt, err := readOperatorJWT(ctx, storage, JWTParameters{
 		Operator: issue.Operator,

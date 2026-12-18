@@ -15,8 +15,10 @@ import (
 // NKeyStorage represents an nkey stored in the backend.
 type NKeyStorage struct {
 	Seed []byte `json:"seed,omitempty"`
-	// AccountID is set on an account key that is not its account's own ID, as for an imported rotated account.
+	// AccountID is set on an account key that is not its account's own ID, as after a rotation.
 	AccountID string `json:"accountId,omitempty"`
+	// Previous is the key this one replaced.
+	Previous *RetiredKey `json:"previous,omitempty"`
 }
 
 // NkeyParameters represents the parameters for a Nkey operation
@@ -134,17 +136,34 @@ func addNkey(ctx context.Context, storage logical.Storage, path string, prefix n
 	return true, storeInStorage(ctx, storage, path, &NKeyStorage{Seed: seed})
 }
 
-// storeIssueWithKey stores an issue together with the key imported for it.
-func storeIssueWithKey[T any](ctx context.Context, storage logical.Storage, path string, issue *T, keyPath string, imported *NKeyStorage) error {
+type storageWrite struct {
+	path  string
+	value any
+}
+
+// storeTogether writes all entries in one transaction, or in their order when storage has no transactions.
+func storeTogether(ctx context.Context, storage logical.Storage, writes ...storageWrite) error {
 	return logical.WithTransaction(ctx, storage, func(s logical.Storage) error {
-		// without transactions, a key without its issue is recoverable, an issue without its imported key is not
-		if imported != nil {
-			if err := storeInStorage(ctx, s, keyPath, imported); err != nil {
+		for _, w := range writes {
+			entry, err := logical.StorageEntryJSON(w.path, w.value)
+			if err != nil {
+				return err
+			}
+			if err := s.Put(ctx, entry); err != nil {
 				return err
 			}
 		}
-		return storeInStorage(ctx, s, path, issue)
+		return nil
 	})
+}
+
+// issueWrites lists the writes of an issue and the key it brings, key first: a key without its issue is recoverable, an issue without its key is not.
+func issueWrites(path string, issue any, keyPath string, key *NKeyStorage) []storageWrite {
+	var writes []storageWrite
+	if key != nil {
+		writes = append(writes, storageWrite{path: keyPath, value: key})
+	}
+	return append(writes, storageWrite{path: path, value: issue})
 }
 
 func listNkeys(ctx context.Context, storage logical.Storage, path string) ([]string, error) {

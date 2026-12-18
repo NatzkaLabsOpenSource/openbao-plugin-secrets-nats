@@ -74,6 +74,8 @@ type IssueAccountStatus struct {
 	Account       IssueStatus         `json:"account"`
 	AccountServer AccountServerStatus `json:"accountServer"`
 	Revocations   map[string]int64    `json:"revocations"`
+	// PreviousKey is only filled in reads.
+	PreviousKey *PreviousKeyStatus `json:"previousKey,omitempty"`
 }
 
 type AccountServerStatus struct {
@@ -175,9 +177,12 @@ func (b *NatsBackend) pathAddAccountIssue(ctx context.Context, req *logical.Requ
 		return logical.ErrorResponse(DecodeFailedError), logical.ErrInvalidRequest
 	}
 	defer locksutil.LockWithUnlock(b.locks, params.Operator)()
-	err = addAccountIssue(ctx, req.Storage, params)
+	warnings, err := addAccountIssue(ctx, req.Storage, params)
 	if err != nil {
 		return logical.ErrorResponse(fmt.Sprintf("%s: %s", AddingIssueFailedError, err.Error())), nil
+	}
+	if len(warnings) > 0 {
+		return &logical.Response{Warnings: warnings}, nil
 	}
 	return nil, nil
 }
@@ -202,12 +207,27 @@ func (b *NatsBackend) pathReadAccountIssue(ctx context.Context, req *logical.Req
 		return logical.ErrorResponse(IssueNotFoundError), nil
 	}
 
-	accountID, err := readAccountID(ctx, req.Storage, issue.Operator, issue.Account)
+	key, err := readAccountNkey(ctx, req.Storage, NkeyParameters{
+		Operator: issue.Operator,
+		Account:  issue.Account,
+	})
 	if err != nil {
 		return logical.ErrorResponse(ReadingIssueFailedError), nil
 	}
+	var accountID string
+	var previous *PreviousKeyStatus
+	if key != nil {
+		accountID, err = accountIDOf(key)
+		if err != nil {
+			return logical.ErrorResponse(ReadingIssueFailedError), nil
+		}
+		previous, err = retiredKeyStatus(key)
+		if err != nil {
+			return logical.ErrorResponse(ReadingIssueFailedError), nil
+		}
+	}
 
-	return createResponseIssueAccountData(issue, accountID)
+	return createResponseIssueAccountData(issue, accountID, previous)
 }
 
 func (b *NatsBackend) pathListAccountIssue(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
@@ -249,25 +269,25 @@ func (b *NatsBackend) pathDeleteAccountIssue(ctx context.Context, req *logical.R
 	return nil, nil
 }
 
-func addAccountIssue(ctx context.Context, storage logical.Storage, params IssueAccountParameters) error {
+func addAccountIssue(ctx context.Context, storage logical.Storage, params IssueAccountParameters) ([]string, error) {
 
 	log.Info().
 		Str("operator", params.Operator).Str("account", params.Account).
 		Msgf("issue account")
 
 	// store issue
-	issue, keyImported, err := storeAccountIssue(ctx, storage, params)
+	issue, keyChanged, warnings, err := storeAccountIssue(ctx, storage, params)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return refreshAccount(ctx, storage, issue, keyImported)
+	return warnings, refreshAccount(ctx, storage, issue, keyChanged)
 }
 
-// refreshAccount creates missing nkeys, re-signs and pushes the JWT; keyImported reports a key stored with the issue.
-func refreshAccount(ctx context.Context, storage logical.Storage, issue *IssueAccountStorage, keyImported bool) error {
+// refreshAccount creates missing nkeys, re-signs and pushes the JWT; keyChanged reports a key stored with the issue.
+func refreshAccount(ctx context.Context, storage logical.Storage, issue *IssueAccountStorage, keyChanged bool) error {
 	// create nkey and signing nkeys
-	err := issueAccountNKeys(ctx, storage, *issue, keyImported)
+	err := issueAccountNKeys(ctx, storage, *issue, keyChanged)
 	if err != nil {
 		return err
 	}
@@ -392,41 +412,55 @@ func storeAccountIssueUpdate(ctx context.Context, storage logical.Storage, issue
 	return issue, nil
 }
 
-func storeAccountIssue(ctx context.Context, storage logical.Storage, params IssueAccountParameters) (*IssueAccountStorage, bool, error) {
+func storeAccountIssue(ctx context.Context, storage logical.Storage, params IssueAccountParameters) (*IssueAccountStorage, bool, []string, error) {
 	path := getAccountIssuePath(params.Operator, params.Account)
 
 	issue, err := getFromStorage[IssueAccountStorage](ctx, storage, path)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	exists := issue != nil
 	if !exists {
 		issue = &IssueAccountStorage{}
 	}
 
-	algorithm, err := resolveAlgorithm(params.Algorithm, issue.Algorithm, exists, "account")
+	algorithm, rotate, err := resolveEntityAlgorithm(params.Algorithm, issue.Algorithm, exists, "account", false)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
+	}
+	keyAlgorithm := algorithm
+	if rotate {
+		keyAlgorithm = storedAlgorithm(issue.Algorithm)
+		if params.ImportSeed != "" {
+			return nil, false, nil, errors.New("account: importSeed cannot be combined with an algorithm change")
+		}
 	}
 	signingKeys, err := resolveSigningKeys(params.Claims.SigningKeys, issue.Claims.SigningKeys, "account")
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	err = checkAccountSigner(ctx, storage, params.Operator, params.UseSigningKey, algorithm, signingKeys)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
-	err = checkStoredAccountKeys(ctx, storage, params.Operator, params.Account, algorithm, signingKeys)
+	err = checkStoredAccountKeys(ctx, storage, params.Operator, params.Account, keyAlgorithm, signingKeys)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	err = checkStoredUsers(ctx, storage, params.Operator, params.Account, algorithm, signingKeys)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
-	imported, err := accountImport(ctx, storage, params, algorithm)
+	key, err := accountImport(ctx, storage, params, algorithm)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
+	}
+	var warnings []string
+	if rotate {
+		key, warnings, err = rotatedAccountKey(ctx, storage, params.Operator, params.Account, algorithm)
+		if err != nil {
+			return nil, false, nil, err
+		}
 	}
 
 	if exists {
@@ -437,10 +471,10 @@ func storeAccountIssue(ctx context.Context, storage logical.Storage, params Issu
 			}
 			users, err := usersUsingSigningKey(ctx, storage, params.Operator, params.Account, signingKey)
 			if err != nil {
-				return nil, false, err
+				return nil, false, nil, err
 			}
 			if len(users) > 0 {
-				return nil, false, fmt.Errorf(
+				return nil, false, nil, fmt.Errorf(
 					"account signing key %s is used by users: %s",
 					signingKey, strings.Join(users, ", "),
 				)
@@ -457,7 +491,7 @@ func storeAccountIssue(ctx context.Context, storage logical.Storage, params Issu
 				}
 				err := deleteAccountSigningNkey(ctx, storage, p)
 				if err != nil {
-					return nil, false, err
+					return nil, false, nil, err
 				}
 			}
 		}
@@ -472,11 +506,37 @@ func storeAccountIssue(ctx context.Context, storage logical.Storage, params Issu
 	issue.RevocationsTTL = params.RevocationsTTL
 
 	keyPath := getAccountNkeyPath(params.Operator, params.Account)
-	err = storeIssueWithKey(ctx, storage, path, issue, keyPath, imported)
+	err = storeTogether(ctx, storage, issueWrites(path, issue, keyPath, key)...)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
-	return issue, imported != nil, nil
+	return issue, key != nil, warnings, nil
+}
+
+// rotatedAccountKey replaces the account's key, keeping its ID and its old key until the creds signed by it expire.
+func rotatedAccountKey(ctx context.Context, storage logical.Storage, operator string, account string, algorithm string) (*NKeyStorage, []string, error) {
+	keyPath := getAccountNkeyPath(operator, account)
+	key, err := rotatedKey(ctx, storage, keyPath, nkeys.PrefixByteAccount, algorithm)
+	if err != nil || key == nil {
+		return key, nil, err
+	}
+	key.AccountID, err = readAccountID(ctx, storage, operator, account)
+	if err != nil {
+		return nil, nil, err
+	}
+	dropAt, withoutTTL, err := retiredAccountKeyDropAt(ctx, storage, operator, account)
+	if err != nil {
+		return nil, nil, err
+	}
+	key.Previous.DropAt = dropAt
+	var warnings []string
+	if len(withoutTTL) > 0 {
+		warnings = append(warnings, fmt.Sprintf(
+			"users without credsTTL must fetch new creds: %s",
+			strings.Join(withoutTTL, ", "),
+		))
+	}
+	return key, warnings, nil
 }
 
 // checkAccountSigner fails when the operator key that signs the account cannot sign its key or signing keys.
@@ -492,6 +552,17 @@ func checkAccountSigner(ctx context.Context, storage logical.Storage, operator s
 			return fmt.Errorf("operator signing key %s does not exist", useSigningKey)
 		}
 		signer = sk.Algorithm
+	} else {
+		operatorKey, err := readOperatorNkey(ctx, storage, NkeyParameters{Operator: operator})
+		if err != nil {
+			return err
+		}
+		if operatorKey != nil {
+			signer, err = seedAlgorithm(operatorSeedFor(operatorKey, algorithm))
+			if err != nil {
+				return err
+			}
+		}
 	}
 	return checkSigner(signer, "operator", algorithm, "account", signingKeys)
 }
@@ -670,12 +741,12 @@ func accountIDOf(key *NKeyStorage) (string, error) {
 	return keyIDFromSeed(key.Seed)
 }
 
-func issueAccountNKeys(ctx context.Context, storage logical.Storage, issue IssueAccountStorage, keyImported bool) error {
+func issueAccountNKeys(ctx context.Context, storage logical.Storage, issue IssueAccountStorage, keyChanged bool) error {
 	created, err := addAccountNkey(ctx, storage, issue.Operator, issue.Account, issue.Algorithm)
 	if err != nil {
 		return err
 	}
-	created = created || keyImported
+	created = created || keyChanged
 	refreshTheOperator := created && issue.Account == DefaultSysAccountName
 	refreshUsers := created
 
@@ -742,7 +813,7 @@ func issueAccountJWT(ctx context.Context, storage logical.Storage, issue IssueAc
 				Msgf("operator nkey does not exist: %s - Cannot create JWT.", issue.Operator)
 			return fmt.Errorf("operator nkey does not exist: %s - Cannot create JWT", issue.Operator)
 		}
-		seed = data.Seed
+		seed = operatorSeedFor(data, issue.Algorithm)
 	} else {
 		data, err := readOperatorSigningNkey(ctx, storage, NkeyParameters{
 			Operator: issue.Operator,
@@ -819,6 +890,13 @@ func issueAccountJWT(ctx context.Context, storage logical.Storage, issue IssueAc
 			return err
 		}
 		signingPublicKeys = append(signingPublicKeys, signingPublicKey)
+	}
+	if data.Previous != nil {
+		previousPublicKey, err := seedPublicKey(data.Previous.Seed)
+		if err != nil {
+			return err
+		}
+		signingPublicKeys = append(signingPublicKeys, previousPublicKey)
 	}
 
 	issue.Claims.ClaimsData.Subject = accountID
@@ -970,7 +1048,7 @@ func refreshAccountResolver(ctx context.Context, storage logical.Storage, issue 
 	}
 
 	// generate system user creds
-	sysUserCreds, err := issueUserCreds(ctx, storage, IssueUserParameters{
+	sysUserCreds, err := signUserCreds(ctx, storage, true, IssueUserParameters{
 		Operator: issue.Operator,
 		Account:  DefaultSysAccountName,
 		User:     DefaultPushUser,
@@ -1051,7 +1129,12 @@ func refreshAccountResolver(ctx context.Context, storage logical.Storage, issue 
 				Msg("cannot sync account server: account nkey does not exist")
 			return nil
 		}
-		operatorKeypair, err := nkeys.FromSeed(operatorNkey.Seed)
+		operatorSeed := operatorNkey.Seed
+		if operatorNkey.Previous != nil {
+			// servers on the old operator JWT trust only the retired key, the others trust it as a signing key
+			operatorSeed = operatorNkey.Previous.Seed
+		}
+		operatorKeypair, err := nkeys.FromSeed(operatorSeed)
 		if err != nil {
 			return err
 		}
@@ -1076,7 +1159,7 @@ func getAccountIssuePath(operator string, account string) string {
 	return "issue/operator/" + operator + "/account/" + account
 }
 
-func createResponseIssueAccountData(issue *IssueAccountStorage, accountID string) (*logical.Response, error) {
+func createResponseIssueAccountData(issue *IssueAccountStorage, accountID string, previous *PreviousKeyStatus) (*logical.Response, error) {
 	data := &IssueAccountData{
 		Operator:       issue.Operator,
 		Account:        issue.Account,
@@ -1087,6 +1170,7 @@ func createResponseIssueAccountData(issue *IssueAccountStorage, accountID string
 		Claims:         issue.Claims,
 		Status:         issue.Status,
 	}
+	data.Status.PreviousKey = previous
 
 	rval := map[string]interface{}{}
 	err := stm.StructToMap(data, &rval)

@@ -242,7 +242,7 @@ func TestImportedKeyIsStoredWithItsIssue(t *testing.T) {
 			userSeed, _ := newSeed(t, nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 
 			// requests that stop after storing the issue, before creating keys and JWTs
-			_, _, err := storeAccountIssue(ctx, c.s, IssueAccountParameters{
+			_, _, _, err := storeAccountIssue(ctx, c.s, IssueAccountParameters{
 				Operator:   "op1",
 				Account:    "acc1",
 				Algorithm:  AlgorithmMLDSA44,
@@ -250,7 +250,7 @@ func TestImportedKeyIsStoredWithItsIssue(t *testing.T) {
 				ImportID:   accountID,
 			})
 			require.NoError(t, err)
-			_, err = storeUserIssue(ctx, c.s, IssueUserParameters{
+			_, _, err = storeUserIssue(ctx, c.s, IssueUserParameters{
 				Operator:   "op1",
 				Account:    "acc1",
 				User:       "u1",
