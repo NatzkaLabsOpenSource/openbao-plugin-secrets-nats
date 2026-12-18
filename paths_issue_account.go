@@ -1271,11 +1271,14 @@ func addUserToRevocationList(ctx context.Context, storage logical.Storage, accou
 		return err
 	}
 
-	// add user to revocation list and store
-	if account.Status.Revocations == nil {
-		account.Status.Revocations = make(map[string]int64)
+	ids := []string{userID}
+	now := time.Now().Unix()
+	for retired, expires := range user.RetiredIDs {
+		if expires > now {
+			ids = append(ids, retired)
+		}
 	}
-	account.Status.Revocations[userID] = time.Now().Unix()
+	revokeUserIDs(account, ids...)
 
 	path := getAccountIssuePath(account.Operator, account.Account)
 	err = storeInStorage(ctx, storage, path, &account)

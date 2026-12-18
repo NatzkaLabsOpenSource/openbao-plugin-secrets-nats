@@ -303,6 +303,57 @@ func TestUserRotationKeepsExpiringCreds(t *testing.T) {
 	revocations := c.accountClaims("op1", "acc1").Revocations
 	assert.NotContains(t, revocations, u1ID)
 	assert.Contains(t, revocations, u2ID)
+
+	// deleting the user still revokes the key its unexpired creds are signed with
+	u1NewID := c.read("nkey/operator/op1/account/acc1/user/u1")["id"]
+	c.delete("issue/operator/op1/account/acc1/user/u1")
+	revocations = c.accountClaims("op1", "acc1").Revocations
+	assert.Contains(t, revocations, u1ID)
+	assert.Contains(t, revocations, u1NewID)
+}
+
+func TestUserRotationRevokesEarlierCredsWithoutExpiry(t *testing.T) {
+	c := newTestClient(t)
+	c.ok("issue/operator/op1", alg(AlgorithmMLDSA44))
+	c.ok("issue/operator/op1/account/acc1", alg(AlgorithmMLDSA44))
+	c.ok("issue/operator/op1/account/acc1/user/u1", alg(AlgorithmEd25519))
+	oldID := c.read("nkey/operator/op1/account/acc1/user/u1")["id"]
+	user := map[string]interface{}{
+		"algorithm": AlgorithmEd25519,
+		"credsTTL":  3600,
+	}
+	c.ok("issue/operator/op1/account/acc1/user/u1", user)
+
+	user["algorithm"] = AlgorithmMLDSA44
+	c.ok("issue/operator/op1/account/acc1/user/u1", user)
+	assert.Contains(t, c.accountClaims("op1", "acc1").Revocations, oldID)
+
+	// the new key never had creds without expiry
+	newID := c.read("nkey/operator/op1/account/acc1/user/u1")["id"]
+	user["algorithm"] = AlgorithmMLDSA65
+	c.ok("issue/operator/op1/account/acc1/user/u1", user)
+	assert.NotContains(t, c.accountClaims("op1", "acc1").Revocations, newID)
+}
+
+func TestUserRotationRevocationPublishedByPeriodic(t *testing.T) {
+	c := newTestClient(t)
+	c.ok("issue/operator/op1", alg(AlgorithmMLDSA44))
+	c.ok("issue/operator/op1/account/acc1", alg(AlgorithmMLDSA44))
+	c.ok("issue/operator/op1/account/acc1/user/u1", alg(AlgorithmEd25519))
+	oldID := c.read("nkey/operator/op1/account/acc1/user/u1")["id"]
+
+	// as when the refresh after the write fails
+	_, _, err := storeUserIssue(context.Background(), c.s, IssueUserParameters{
+		Operator:  "op1",
+		Account:   "acc1",
+		User:      "u1",
+		Algorithm: AlgorithmMLDSA44,
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, c.accountClaims("op1", "acc1").Revocations, oldID)
+
+	c.periodic()
+	assert.Contains(t, c.accountClaims("op1", "acc1").Revocations, oldID)
 }
 
 func TestCredsWithoutExpiryWarn(t *testing.T) {

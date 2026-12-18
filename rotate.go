@@ -230,6 +230,32 @@ func (b *NatsBackend) dropRetiredOperatorKey(ctx context.Context, storage logica
 	})
 }
 
+// retireUserID keeps id until the creds issued for it expire, so deleting the user can still revoke it.
+func retireUserID(user *IssueUserStorage, id string) {
+	now := time.Now().Unix()
+	for retired, expires := range user.RetiredIDs {
+		if expires <= now {
+			delete(user.RetiredIDs, retired)
+		}
+	}
+	if user.RetiredIDs == nil {
+		user.RetiredIDs = map[string]int64{}
+	}
+	user.RetiredIDs[id] = now + user.CredsTTL
+}
+
+// revokeUserIDs revokes ids in account and marks its JWT stale, so the periodic job publishes them if this write's refresh fails.
+func revokeUserIDs(account *IssueAccountStorage, ids ...string) {
+	if account.Status.Revocations == nil {
+		account.Status.Revocations = map[string]int64{}
+	}
+	now := time.Now().Unix()
+	for _, id := range ids {
+		account.Status.Revocations[id] = now
+	}
+	account.Status.Account.JWT = false
+}
+
 // rotatedUserKey returns a new key for the user and the ID of the key it replaces, or nil when no key is stored yet.
 func rotatedUserKey(ctx context.Context, storage logical.Storage, params IssueUserParameters, algorithm string) (*NKeyStorage, string, error) {
 	stored, err := readUserNkey(ctx, storage, NkeyParameters{

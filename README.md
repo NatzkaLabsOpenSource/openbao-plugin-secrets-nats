@@ -157,7 +157,7 @@ Old operator and account keys stay trusted until nothing depends on them, so cli
 
 - **Operator**: the old key is added to the operator's signing keys and keeps signing Ed25519 accounts without `useSigningKey`, because servers still running the old operator JWT trust only that key. It is dropped once no stored account JWT is signed by it; `status.previousKey.usedBy` lists those accounts.
 - **Account**: the account keeps its ID. The new key goes into the account JWT's `public_key` and the old key stays an account signing key, so creds signed with it keep working until the longest `credsTTL` of those users has passed. Only the current `credsTTL` and `useSigningKey` count: creds issued under a longer earlier `credsTTL`, or before a user moved to a signing key, stop working sooner. With `syncAccountServer`, the old key is also kept until the new account JWT has been pushed. Creds of users without `credsTTL` never expire, so those users must fetch new creds after the rotation; the write returns a warning listing them.
-- **User**: creds signed with the old key keep working until they expire, and clients switch to the new key with their next creds. Users without `credsTTL` are revoked right away, because their creds never expire; their clients must fetch new creds.
+- **User**: creds signed with the old key keep working until they expire, and clients switch to the new key with their next creds; deleting the user revokes those creds too. A key that was ever used without `credsTTL` may have creds that never expire, so it is revoked right away and its clients must fetch new creds.
 
 To move a deployment:
 

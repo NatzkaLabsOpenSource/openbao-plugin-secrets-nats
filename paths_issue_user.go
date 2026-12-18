@@ -26,7 +26,11 @@ type IssueUserStorage struct {
 	UseSigningKey string              `json:"useSigningKey"`
 	Claims        v1alpha1.UserClaims `json:"claims"`
 	CredsTTL      int64               `json:"credsTTL"`
-	Status        IssueUserStatus     `json:"status"`
+	// CredsWithoutExpiry is set when the current key had creds without expiry before the current credsTTL.
+	CredsWithoutExpiry bool `json:"credsWithoutExpiry,omitempty"`
+	// RetiredIDs maps IDs of replaced keys that were not revoked to when their creds expire.
+	RetiredIDs map[string]int64 `json:"retiredIds,omitempty"`
+	Status     IssueUserStatus  `json:"status"`
 }
 
 // IssueUserParameters is the user facing interface for configuring a user issue.
@@ -451,6 +455,7 @@ func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUs
 	if err != nil {
 		return nil, nil, err
 	}
+	withoutExpiry := exists && (issue.CredsWithoutExpiry || issue.CredsTTL <= 0)
 	var revokedIn *IssueAccountStorage
 	if rotate {
 		var oldID string
@@ -458,14 +463,15 @@ func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUs
 		if err != nil {
 			return nil, nil, err
 		}
-		// creds issued under the stored credsTTL expire on their own, those without it never do
-		if oldID != "" && issue.CredsTTL <= 0 {
-			if account.Status.Revocations == nil {
-				account.Status.Revocations = map[string]int64{}
+		if oldID != "" {
+			if withoutExpiry {
+				revokeUserIDs(account, oldID)
+				revokedIn = account
+			} else {
+				retireUserID(issue, oldID)
 			}
-			account.Status.Revocations[oldID] = time.Now().Unix()
-			revokedIn = account
 		}
+		withoutExpiry = false
 	}
 
 	issue.Claims = params.Claims
@@ -475,6 +481,7 @@ func storeUserIssue(ctx context.Context, storage logical.Storage, params IssueUs
 	issue.Algorithm = algorithm
 	issue.UseSigningKey = params.UseSigningKey
 	issue.CredsTTL = params.CredsTTL
+	issue.CredsWithoutExpiry = withoutExpiry
 	keyPath := getUserNkeyPath(params.Operator, params.Account, params.User)
 	var writes []storageWrite
 	if revokedIn != nil {
